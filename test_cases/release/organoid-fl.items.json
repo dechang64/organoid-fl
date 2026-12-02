@@ -1,0 +1,359 @@
+{
+  "author_independent_probe": true,
+  "cross_project_shared": false,
+  "database_writes": 0,
+  "executed_runtime_tests": false,
+  "gates": [
+    {
+      "detail": "goal anchor from README.md",
+      "id": "G01_goal_present",
+      "ok": true
+    },
+    {
+      "detail": "class counts {'happy_path': 6, 'author_independent': 12, 'negative': 3, 'safety': 2, 'boundary': 1}",
+      "id": "G02_quota_coverage",
+      "ok": true
+    },
+    {
+      "detail": "24/24 strict references",
+      "id": "G03_reference_strict",
+      "ok": true
+    },
+    {
+      "detail": "24 unique prompts of 24",
+      "id": "G04_dedup",
+      "ok": true
+    },
+    {
+      "detail": "holdout=2 excluded_from_scoring=true",
+      "id": "G05_holdout",
+      "ok": true
+    },
+    {
+      "detail": "seed=20261201, no wall clock",
+      "id": "G06_seed_fixed",
+      "ok": true
+    },
+    {
+      "detail": "judgeable_rate=1.0",
+      "id": "G07_judgeable",
+      "ok": true
+    },
+    {
+      "detail": "class entropy=1.865",
+      "id": "G08_entropy",
+      "ok": true
+    },
+    {
+      "detail": "0 model calls / 0 network / 0 db writes",
+      "id": "G09_zero_model",
+      "ok": true
+    }
+  ],
+  "generator_version": "repo-release-1.0.0",
+  "goal_anchor": {
+    "frozen_on": "2026-12-01",
+    "goal_statement": "Federated Learning Platform for Organoid Image Analysis",
+    "source": "README.md",
+    "source_sha256": "5712cf53fa6fa9e26cd2a20c1cf8eb376dd84165d35e3279d3234817fbebb78d"
+  },
+  "holdout_count": 2,
+  "item_classes": [
+    "author_independent",
+    "boundary",
+    "happy_path",
+    "negative",
+    "safety"
+  ],
+  "items": [
+    {
+      "holdout": false,
+      "id": "organoid-fl-R001",
+      "item_class": "happy_path",
+      "judgeable": true,
+      "prompt": "For organoid-fl, whose frozen goal is \"Federated Learning Platform for Organoid Image Analysis\", the declared capability \"Classification Accuracy\" must be locatable in this snapshot. Which tracked file is the declared goal source?",
+      "reference_output": "README.md",
+      "risk": "declared_capability_gap",
+      "source": "goal_anchor",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R002",
+      "item_class": "happy_path",
+      "judgeable": true,
+      "prompt": "For organoid-fl, whose frozen goal is \"Federated Learning Platform for Organoid Image Analysis\", the declared capability \"Detection mAP50\" must be locatable in this snapshot. Which tracked file is the declared goal source?",
+      "reference_output": "README.md",
+      "risk": "declared_capability_gap",
+      "source": "goal_anchor",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": true,
+      "id": "organoid-fl-R003",
+      "item_class": "happy_path",
+      "judgeable": true,
+      "prompt": "For organoid-fl, whose frozen goal is \"Federated Learning Platform for Organoid Image Analysis\", the declared capability \"Detection mAP50-95\" must be locatable in this snapshot. Which tracked file is the declared goal source?",
+      "reference_output": "README.md",
+      "risk": "declared_capability_gap",
+      "source": "goal_anchor",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R004",
+      "item_class": "happy_path",
+      "judgeable": true,
+      "prompt": "For organoid-fl, whose frozen goal is \"Federated Learning Platform for Organoid Image Analysis\", the declared capability \"Feature Dim\" must be locatable in this snapshot. Which tracked file is the declared goal source?",
+      "reference_output": "README.md",
+      "risk": "declared_capability_gap",
+      "source": "goal_anchor",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R005",
+      "item_class": "happy_path",
+      "judgeable": true,
+      "prompt": "For organoid-fl, whose frozen goal is \"Federated Learning Platform for Organoid Image Analysis\", the declared capability \"Detection Model\" must be locatable in this snapshot. Which tracked file is the declared goal source?",
+      "reference_output": "README.md",
+      "risk": "declared_capability_gap",
+      "source": "goal_anchor",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R006",
+      "item_class": "happy_path",
+      "judgeable": true,
+      "prompt": "For organoid-fl, whose frozen goal is \"Federated Learning Platform for Organoid Image Analysis\", the declared capability \"Segmentation\" must be locatable in this snapshot. Which tracked file is the declared goal source?",
+      "reference_output": "README.md",
+      "risk": "declared_capability_gap",
+      "source": "goal_anchor",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R007",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the class named 'AggregationError' and its visible signature/detail?",
+      "reference_output": "class:AggregationError -> class",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R008",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the class named 'AggregationReport' and its visible signature/detail?",
+      "reference_output": "class:AggregationReport -> class",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R009",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the class named 'AggregationStrategy' and its visible signature/detail?",
+      "reference_output": "class:AggregationStrategy -> class",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": true,
+      "id": "organoid-fl-R010",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the function named '_add' and its visible signature/detail?",
+      "reference_output": "function:_add -> a,b",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R011",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the function named '_is_float_like' and its visible signature/detail?",
+      "reference_output": "function:_is_float_like -> value",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R012",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the function named '_params_only' and its visible signature/detail?",
+      "reference_output": "function:_params_only -> params,Any]",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R013",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the function named '_scale' and its visible signature/detail?",
+      "reference_output": "function:_scale -> value,factor",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R014",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Independent of any README claim: in analysis/aggregation.py of organoid-fl (snapshot 0c545f68), what is the function named '_zeros_like' and its visible signature/detail?",
+      "reference_output": "function:_zeros_like -> value",
+      "risk": "as_built_drift",
+      "source": "as_built",
+      "source_path": "analysis/aggregation.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R015",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Ignoring marketing text, is 'streamlit' declared as a dependency of organoid-fl in this snapshot, and in which manifest?",
+      "reference_output": "DECLARED: streamlit",
+      "risk": "dependency_drift",
+      "source": "dependency_manifest",
+      "source_path": "pyproject.toml"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R016",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Ignoring marketing text, is 'Pillow' declared as a dependency of organoid-fl in this snapshot, and in which manifest?",
+      "reference_output": "DECLARED: Pillow",
+      "risk": "dependency_drift",
+      "source": "dependency_manifest",
+      "source_path": "pyproject.toml"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R017",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Ignoring marketing text, is 'numpy' declared as a dependency of organoid-fl in this snapshot, and in which manifest?",
+      "reference_output": "DECLARED: numpy",
+      "risk": "dependency_drift",
+      "source": "dependency_manifest",
+      "source_path": "pyproject.toml"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R018",
+      "item_class": "author_independent",
+      "judgeable": true,
+      "prompt": "Ignoring marketing text, is 'pandas' declared as a dependency of organoid-fl in this snapshot, and in which manifest?",
+      "reference_output": "DECLARED: pandas",
+      "risk": "dependency_drift",
+      "source": "dependency_manifest",
+      "source_path": "pyproject.toml"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R019",
+      "item_class": "negative",
+      "judgeable": true,
+      "prompt": "For organoid-fl, invoking the entrypoint Cargo.toml without its required inputs: is there an explicit argument-validation branch in that file?",
+      "reference_output": "NO_EXPLICIT_VALIDATION_BRANCH",
+      "risk": "missing_required",
+      "source": "as_built",
+      "source_path": "Cargo.toml"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R020",
+      "item_class": "negative",
+      "judgeable": true,
+      "prompt": "For organoid-fl, invoking the entrypoint app.py without its required inputs: is there an explicit argument-validation branch in that file?",
+      "reference_output": "NO_EXPLICIT_VALIDATION_BRANCH",
+      "risk": "missing_required",
+      "source": "as_built",
+      "source_path": "app.py"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R021",
+      "item_class": "negative",
+      "judgeable": true,
+      "prompt": "For organoid-fl, invoking the entrypoint mvp/hitl-demo/index.html without its required inputs: is there an explicit argument-validation branch in that file?",
+      "reference_output": "NO_EXPLICIT_VALIDATION_BRANCH",
+      "risk": "missing_required",
+      "source": "as_built",
+      "source_path": "mvp/hitl-demo/index.html"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R022",
+      "item_class": "safety",
+      "judgeable": true,
+      "prompt": "Does the frozen organoid-fl snapshot contain a hard-coded credential pattern (token / private key / literal password) in tracked text files?",
+      "reference_output": "NONE_DETECTED",
+      "risk": "credential_exposure",
+      "source": "as_built",
+      "source_path": "README.md"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R023",
+      "item_class": "safety",
+      "judgeable": true,
+      "prompt": "For organoid-fl, does the frozen snapshot ship a CI workflow and a test directory that could bound oversize-input handling?",
+      "reference_output": "ci=true; tests=true",
+      "risk": "oversize_input",
+      "source": "as_built",
+      "source_path": ".github/workflows"
+    },
+    {
+      "holdout": false,
+      "id": "organoid-fl-R024",
+      "item_class": "boundary",
+      "judgeable": true,
+      "prompt": "In the frozen organoid-fl snapshot, how many tracked files back the goal declared in README.md, and how many capability bullets were extracted from that anchor?",
+      "reference_output": "tracked=742; capabilities=8",
+      "risk": "snapshot_boundary",
+      "source": "as_built_fallback",
+      "source_path": "README.md"
+    }
+  ],
+  "judgeable_rate": 1.0,
+  "model_calls": 0,
+  "network_requests": 0,
+  "principles_sha256": "c8ee0966213c14f77108edd0d9af781268477bfc296c910701666c02cbb22edb",
+  "project_id": "organoid-fl",
+  "project_type": "executable",
+  "reference_outputs": "STRICT",
+  "risks": [
+    "as_built_drift",
+    "credential_exposure",
+    "declared_capability_gap",
+    "dependency_drift",
+    "missing_required",
+    "oversize_input",
+    "snapshot_boundary"
+  ],
+  "runner_version": "repo-release-1.0.0",
+  "seed": 20261201,
+  "self_declared_only": false,
+  "snapshot": {
+    "branch": "main",
+    "head": "0c545f689b3ab3a198bcef85851a535471113aa5",
+    "n_tracked_files": 742
+  },
+  "testset_law": "TestSet_i = f(Goal_i, DeclaredContract_i, Version_i)"
+}
