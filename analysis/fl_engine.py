@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/fl_engine.py ──
 """
 Federated Learning Engine
@@ -24,6 +23,7 @@ existed only inside ``scripts/mouse_liver/fl_sequential.py``. It is now
 available here through :meth:`FLEngine.run_sequential`, and
 :meth:`FLEngine.run` is unchanged for existing callers.
 """
+from __future__ import annotations
 
 import numpy as np
 import torch

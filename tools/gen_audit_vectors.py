@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Generate the shared cross-language hash vectors.
 
 Run:  ./.venv/Scripts/python.exe tools/gen_audit_vectors.py
@@ -10,6 +9,7 @@ exiting non-zero on any difference. CI uses --check so a spec change cannot be
 committed without regenerating the fixture that the Rust and Node
 implementations are verified against.
 """
+from __future__ import annotations
 
 import argparse
 import json

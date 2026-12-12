@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Verify the cross-language float domain claim.
 
 The audit spec accepts floats only where the target languages agree on
@@ -22,6 +21,7 @@ until you know why:
 
 Run:  ./.venv/Scripts/python.exe tools/check_float_domain.py
 """
+from __future__ import annotations
 
 import json
 import os

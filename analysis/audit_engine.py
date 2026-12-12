@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/audit_engine.py ──
 """
 Audit Chain Engine
@@ -13,6 +12,7 @@ hashed different byte strings — Python used sorted-key JSON, Rust used a
 colon-joined ``Debug`` rendering of an enum — so a chain written on one side
 could not be verified on the other.
 """
+from __future__ import annotations
 
 import json
 import time

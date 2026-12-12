@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/multi_task_fl.py ──
 """
 Multi-Task Federated Learning Engine
@@ -19,6 +18,7 @@ Architecture:
 This enables each hospital to contribute to detection, classification,
 AND segmentation simultaneously — without sharing any patient images.
 """
+from __future__ import annotations
 
 import numpy as np
 import torch
@@ -166,7 +166,7 @@ class MultiTaskFLEngine:
             weights = [1.0 / len(params_list)] * len(params_list)
         avg = OrderedDict()
         for key in params_list[0]:
-            avg[key] = sum(w * p[key] for w, p in zip(weights, params_list))
+            avg[key] = sum(w * p[key] for w, p in zip(weights, params_list, strict=True))
         return avg
 
     def run(

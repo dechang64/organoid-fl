@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/vision_rag.py ──
 """
 Vision RAG Engine
@@ -23,6 +22,7 @@ Key Design:
 This is NOT text RAG — it's Vision-to-Text RAG:
   Image → Morphology → Similar Cases → Reports → Diagnosis
 """
+from __future__ import annotations
 
 import numpy as np
 import hashlib

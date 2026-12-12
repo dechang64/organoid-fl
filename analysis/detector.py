@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/detector.py ──
 """
 YOLOv11 Organoid Detector
@@ -29,6 +28,7 @@ Models:
 - yolo11s.pt  → 9.4M params, balanced
 - yolo11m.pt  → 20.1M params, accurate
 """
+from __future__ import annotations
 
 import warnings
 from typing import Any, ClassVar, Optional

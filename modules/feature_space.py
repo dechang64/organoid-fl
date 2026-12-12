@@ -1,10 +1,10 @@
-from __future__ import annotations
 # ── modules/feature_space.py ──
 """
 Feature Space Page
 ==================
 Visualize DINOv2 / ResNet feature embeddings in 2D/3D.
 """
+from __future__ import annotations
 
 import streamlit as st
 import numpy as np

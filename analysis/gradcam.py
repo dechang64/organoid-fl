@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/gradcam.py ──
 """
 Grad-CAM Explainability
@@ -20,6 +19,7 @@ This provides interpretable evidence for clinical decisions:
   "The model classified this as late_stage because it focused on
    the irregular boundary regions (shown in red)."
 """
+from __future__ import annotations
 
 import numpy as np
 import torch

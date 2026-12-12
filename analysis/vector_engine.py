@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/vector_engine.py ──
 """
 Vector Search Engine
@@ -6,6 +5,7 @@ Vector Search Engine
 In-memory vector search with cosine similarity (Python fallback).
 Provides the same interface as the Rust HNSW VectorDB for demo purposes.
 """
+from __future__ import annotations
 
 import numpy as np
 from typing import Optional

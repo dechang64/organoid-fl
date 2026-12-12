@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/segmentor.py ──
 """
 SAM2 Organoid Segmentor
@@ -30,6 +29,7 @@ Metrics are now produced by :func:`analysis.morphometrics.measure_mask`, which
 measures each connected component in its own scope. ``_compute_morphology`` is
 retained as a compatibility shim and a deprecation notice is emitted.
 """
+from __future__ import annotations
 
 from typing import Optional
 

@@ -1,4 +1,3 @@
-from __future__ import annotations
 # ── analysis/feature_extractor_v2.py ──
 """
 DINOv2 Feature Extractor
@@ -17,6 +16,7 @@ Models:
 - facebook/dinov2-large    → 1024-dim, 300M params (best quality)
 - facebook/dinov2-giant    → 1536-dim, 1.1B params (heavy)
 """
+from __future__ import annotations
 
 import numpy as np
 import torch
