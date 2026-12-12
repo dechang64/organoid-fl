@@ -32,9 +32,16 @@ Six capabilities, one row per (role, stage). Rationale for the non-obvious ones:
     be agreeing with.
 
 ``peer_revisions``
-    PRD 3.2: a domain expert answers "no" for all time; the chief gets them only
-    after disagreement analysis. The chief's row therefore also requires a
-    disagreement record to exist, not merely a non-blind stage.
+    Resolved 2026-11-05 (owner decision): PRD 3.2 and 4.5 conflicted — 3.2's
+    permission matrix said "no" unconditionally for a domain expert, 4.5 said
+    the reveal shows all three revisions to all three coders. **4.5 wins for
+    the domain expert**: after the reveal, an expert who holds the sample's
+    Assignment sees peer revisions and the disagreement record. Before the
+    reveal nothing changes, and an expert without an assignment on the sample
+    still sees nothing — the reveal is not a license to browse the task. The
+    chief keeps the 3.2 rule (peer content only once the disagreement analysis
+    exists), which the ruling did not touch. Teaching-template annotators are
+    not covered by 4.5 ("三位专家") and stay restricted.
 
 ``progress``
     Submission counts before reveal are S-12, the time side channel: an expert
@@ -159,9 +166,15 @@ _RULES: Mapping[Role, Visibility] = {
 }
 
 #: Roles that may read peer revisions and model rankings at all. Everything else
-#: is restricted to ``BLIND``-stage visibility even after the reveal, because
-#: 3.2's "否" for a domain expert is not conditioned on the stage.
+#: is restricted to ``BLIND``-stage visibility even after the reveal, except the
+#: ``_REVEAL_PEER`` roles below.
 _PEER_PRIVILEGED: frozenset[Role] = frozenset({Role.CHIEF_EXPERT, Role.REVIEWER})
+
+#: Roles whose peer visibility is granted by the reveal itself (PRD 4.5, owner
+#: decision 2026-11-05) rather than by the disagreement analysis (PRD 3.2).
+#: ``visibility_for`` restricts this to samples the viewer is assigned to —
+#: the reveal must not become a license to browse the whole task.
+_REVEAL_PEER: frozenset[Role] = frozenset({Role.DOMAIN_EXPERT})
 
 #: Roles that coordinate and never take part in the judgement. They may see
 #: progress and strata before the reveal; everybody else may not.
@@ -176,6 +189,7 @@ def visibility_for(
     *,
     cosign_locked: bool = False,
     disagreement_present: bool = False,
+    assigned_to_sample: bool = False,
 ) -> Visibility:
     """Resolve the six capabilities for one viewer at one stage.
 
@@ -184,12 +198,11 @@ def visibility_for(
     if the ranking section is merely empty because the sample has no ranking;
     a test against this function checks the rule.
 
-    PRD 3.2 says a domain expert may not view peers' blind content (「否」,
-    unconditional) while 4.5 says the reveal shows all three revisions to all
-    three coders. The stricter row wins until that is resolved: peer content is
-    withheld from the expert, and the reveal gives them the pre-annotation and
-    the aggregate metrics instead. Loosening a permission because a later
-    paragraph sounded more generous is how a leak gets written into a spec.
+    The 3.2 / 4.5 conflict is resolved (owner decision, 2026-11-05): a domain
+    expert sees peer revisions and the disagreement record after the reveal
+    (4.5), but only on samples they hold an Assignment for — hence
+    ``assigned_to_sample``. The chief still needs the disagreement analysis
+    first (3.2), and the ranking stays expert-invisible at every stage (D-03).
     """
     base = _RULES.get(role, _NO_ENTITLEMENT)
     if stage is ProjectionStage.BLIND:
@@ -207,14 +220,17 @@ def visibility_for(
         )
 
     peer = base.peer_revisions and role in _PEER_PRIVILEGED
-    if role in _PEER_PRIVILEGED and not disagreement_present and stage is not ProjectionStage.FINAL:
+    rank = base.model_rank and role in _PEER_PRIVILEGED
+    if role in _REVEAL_PEER and assigned_to_sample:
+        # 4.5, owner decision 2026-11-05: the reveal itself opens peer content
+        # for the assigned expert; no disagreement record is required.
+        peer = True
+    elif role in _PEER_PRIVILEGED and not disagreement_present and stage is not ProjectionStage.FINAL:
         # PRD 3.2: the chief sees peer revisions only after disagreement analysis.
         # Without it there is no analysis to compare against, and the chief would
         # simply read three answers and pick one.
         peer = False
         rank = False
-    else:
-        rank = base.model_rank and role in _PEER_PRIVILEGED
 
     adjudication = base.adjudication
     disposition = base.disposition
@@ -417,6 +433,9 @@ def project_task(
             cosign_by_sample[cosign.sample_id] = cosign
 
     rendered: list[dict[str, Any]] = []
+    viewer_assigned = {
+        a.sample_id for a in assignments if a.assignee_id == context.viewer_id
+    }
     for sample_id in samples:
         view = by_sample[sample_id]
         state = state_by_sample[sample_id]
@@ -427,6 +446,7 @@ def project_task(
             stage,
             cosign_locked=context.cosign_locked,
             disagreement_present=disagreement is not None,
+            assigned_to_sample=sample_id in viewer_assigned,
         )
 
         view["state"] = state.value

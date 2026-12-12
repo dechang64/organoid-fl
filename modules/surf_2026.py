@@ -14,10 +14,7 @@ organoid-fl platform, and contribution to the three-grant pipeline:
 """
 
 import streamlit as st
-import json
-import os
 import pandas as pd
-from pathlib import Path
 
 
 # ── Project catalog ─────────────────────────────────────────────────────────

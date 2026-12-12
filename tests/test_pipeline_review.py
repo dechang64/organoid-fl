@@ -489,7 +489,9 @@ def test_an_expert_sees_only_their_own_revision_while_blind():
     assert authors == ["expert_a"]
 
 
-def test_chief_sees_the_analysis_and_the_expert_still_does_not():
+def test_chief_sees_the_analysis_and_the_assigned_expert_too():
+    """PRD 4.5, owner decision 2026-11-05: after the reveal, the chief reads the
+    analysis and the assigned experts read their peers' revisions."""
     svc = make_service()
     ready_task(svc)
     submit_three(svc)
@@ -501,11 +503,11 @@ def test_chief_sees_the_analysis_and_the_expert_still_does_not():
     assert len(chief["revisions"]) == 3  # PRD 3.2: 首席 sees 三份 after the analysis
 
     expert = svc.view_task("T1", viewer_role=Role.DOMAIN_EXPERT, viewer_id="expert_a")["samples"][0]
-    # PRD 3.2's 「否」 wins over PRD 4.5's "three revisions to three coders"
-    # until that conflict is resolved (see analysis/pipeline/README.md).
-    assert [r["author_id"] for r in expert["revisions"]] == ["expert_a"]
+    # 4.5 wins for the assigned expert: peer revisions plus the disagreement
+    # record. The expert-invariant set (D-03 etc.) is untouched by the ruling.
+    assert [r["author_id"] for r in expert["revisions"]] == ["expert_a", "expert_b", "expert_c"]
     assert not (FORBIDDEN_FOR_EXPERT_ALWAYS & set(expert))
-    assert "disagreement" not in expert
+    assert "disagreement" in expert
 
 
 def test_view_refuses_a_task_without_a_protocol():

@@ -97,11 +97,23 @@ def test_reveal_shows_the_preannotation_flag_but_never_the_ranking():
     assert "model_rank" not in sample
 
 
-def test_domain_expert_never_sees_peers_even_after_reveal():
-    """PRD 3.2 gives the domain expert an unconditional "否" for peer content."""
+def test_assigned_expert_sees_peers_and_disagreement_after_reveal():
+    """PRD 4.5, owner decision 2026-11-05: the reveal opens peer content for
+    the assigned expert — revisions, and the disagreement record with it."""
     envelope = F.build_envelope(state=SampleState.IN_REVIEW)
     _, sample = project(envelope, Role.DOMAIN_EXPERT, "expert_a")
-    assert len(sample["revisions"]) == 1
+    assert len(sample["revisions"]) == 3
+    assert "disagreement" in sample
+    # D-03 is untouched by the ruling: never the ranking, at any stage.
+    assert "model_rank" not in sample
+
+
+def test_unassigned_expert_still_sees_no_peer_content_after_reveal():
+    """The reveal is not a license to browse the task: an expert without an
+    Assignment on the sample keeps pre-reveal visibility even in REVIEW."""
+    envelope = F.build_envelope(state=SampleState.IN_REVIEW)
+    _, sample = project(envelope, Role.DOMAIN_EXPERT, "expert_z")
+    assert len(sample["revisions"]) == 0
     assert "disagreement" not in sample
 
 
@@ -219,6 +231,7 @@ def test_no_role_ever_receives_the_ranking_unless_the_policy_says_so():
             ProjectionStage.of(state),
             cosign_locked=locked,
             disagreement_present=bool(env.disagreements),
+            assigned_to_sample=False,  # viewer "x" holds no assignment in this fixture
         )
         assert ("model_rank" in sample) is expected.model_rank, (role, state)
         assert ("progress" in sample) is expected.progress, (role, state)

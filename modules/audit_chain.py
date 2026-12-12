@@ -85,8 +85,9 @@ def render():
         df = engine.to_dataframe()
         st.dataframe(df.tail(n_show), use_container_width=True, hide_index=True)
 
-        # Timeline visualization
-        fig = audit_timeline(df.tail(n_show))
+        # Timeline visualization (chart rendering disabled on Streamlit Cloud;
+        # the call is kept for side effects / local debugging only).
+        audit_timeline(df.tail(n_show))
         try:
             st.caption("📊 Chart disabled on Streamlit Cloud (CDN issue)")
         except Exception:
