@@ -102,6 +102,11 @@ Mouse
 node_modules/
 package.json
 package-lock.json
+
+# HITL MVP e2e 回归的 JS 依赖是 CI 必需的可复现基线，精确放行这一处
+# （根项目仍是 Python + Rust，其它 package.json / lock 继续忽略）。
+!mvp/hitl-demo/tests/package.json
+!mvp/hitl-demo/tests/package-lock.json
 bun.lock
 bun.lockb
 yarn.lock

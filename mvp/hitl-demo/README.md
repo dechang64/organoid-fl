@@ -9,17 +9,14 @@
 | `index.html` + `styles.css` + `data.js` + `app.js` | 开发用四文件版（改代码改这套） |
 | `类器官标注平台_HITL_MVP_单文件.html` | 外发/演示用单文件版（CSS/JS 已内联，与四文件版内容一致） |
 
-重新生成单文件版：
+重新生成单文件版（四文件版是唯一权威源）：
 
 ```bash
-node -e "
-const fs=require('fs');
-let h=fs.readFileSync('index.html','utf8');
-h=h.replace('<link rel=\"stylesheet\" href=\"styles.css\">','<style>\n'+fs.readFileSync('styles.css','utf8')+'\n</style>');
-h=h.replace('<script src=\"data.js\"></script>\n<script src=\"app.js\"></script>','<script>\n'+fs.readFileSync('data.js','utf8')+'\n</script>\n<script>\n'+fs.readFileSync('app.js','utf8')+'\n</script>');
-fs.writeFileSync('类器官标注平台_HITL_MVP_单文件.html',h);
-"
+node build_single_file.js          # 重新生成
+node build_single_file.js --check  # 校验是否同步（CI 用，不同步则 exit 1）
 ```
+
+脚本会写入 data.js / app.js 的分隔注释；历史上这里用内联命令手工拼接，漏掉注释导致提交物差 47 字节（F-09），现已固化到脚本、禁止再手工拼。
 
 ## 演示动线
 

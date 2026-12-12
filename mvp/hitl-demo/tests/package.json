@@ -1,0 +1,12 @@
+{
+  "name": "hitl-mvp-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HITL MVP 端到端回归（23 条断言）。依赖限定在本子目录，不污染根项目（Python + Rust）。",
+  "scripts": {
+    "test": "node e2e_regression.js"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.1.0"
+  }
+}

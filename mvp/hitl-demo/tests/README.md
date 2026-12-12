@@ -2,11 +2,17 @@
 
 `e2e_regression.js`：23 项断言，覆盖 PRD v7.1 10.8 记录的两轮审计修复。
 
-运行（需本机 Edge + puppeteer-core）：
+运行（依赖锁定在本目录 `package.json` / `package-lock.json`）：
 ```bash
-npm install puppeteer-core
-NODE_PATH=./node_modules node mvp/hitl-demo/tests/e2e_regression.js
+cd mvp/hitl-demo/tests
+npm ci            # 从 lock 可复现安装
+npm test          # 23 条断言
 ```
+浏览器路径自动探测本机 Edge/Chrome；也可用环境变量显式指定：
+```bash
+PUPPETEER_EXECUTABLE_PATH=/path/to/chrome npm test
+```
+CI（`.github/workflows/ci.yml` 的 `hitl-e2e` job）用 `browser-actions/setup-chrome` 提供浏览器，并额外校验单文件版同步：`node mvp/hitl-demo/build_single_file.js --check`。
 
 覆盖面：
 - A1–A4 复核台与契约抽屉的投影（P-09）

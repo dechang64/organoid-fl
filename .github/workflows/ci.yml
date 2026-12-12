@@ -137,3 +137,33 @@ jobs:
         # implementation of the audit spec is exercised at all, so a failure
         # here means the two languages have drifted apart again.
         run: cargo test --all-targets
+
+  hitl-e2e:
+    name: HITL MVP e2e (23 assertions) + single-file parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: mvp/hitl-demo/tests/package-lock.json
+
+      # puppeteer-core 不自带浏览器；setup-chrome 安装 Chrome 并暴露可执行路径。
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+
+      - name: Install e2e deps (locked)
+        working-directory: mvp/hitl-demo/tests
+        run: npm ci
+
+      - name: Single-file HTML parity (four-file source is authoritative)
+        # 防止有人改了 app.js/data.js 却忘了重新生成外发单文件版（F-09）。
+        run: node mvp/hitl-demo/build_single_file.js --check
+
+      - name: Run 23 e2e assertions
+        working-directory: mvp/hitl-demo/tests
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: npm test

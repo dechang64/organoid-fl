@@ -1,13 +1,40 @@
 const puppeteer = require('puppeteer-core');
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* 浏览器可执行文件：CI/外部显式指定优先，否则按平台探测本机 Edge/Chrome。
+   绝不硬编码某个用户的安装路径——那是 e2e 在别人机器上跑不起来的首要原因。 */
+function resolveBrowser() {
+  if (process.env.PUPPETEER_EXECUTABLE_PATH) return process.env.PUPPETEER_EXECUTABLE_PATH;
+  const candidates = process.platform === 'win32'
+    ? [
+        'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+        'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+        'C:/Program Files/Google/Chrome/Application/chrome.exe',
+        'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+      ]
+    : process.platform === 'darwin'
+      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+      : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const found = candidates.find(p => { try { return fs.existsSync(p); } catch { return false; } });
+  if (!found) {
+    throw new Error('未找到 Edge/Chrome。请设置 PUPPETEER_EXECUTABLE_PATH 指向浏览器可执行文件。');
+  }
+  return found;
+}
+
 (async () => {
   const browser = await puppeteer.launch({
-    executablePath: 'C://Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    executablePath: resolveBrowser(),
     headless: 'new', args: ['--no-sandbox', '--disable-gpu'],
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 1400 });
-  const url = 'file:///C:/Users/decha/organoid-fl/mvp/hitl-demo/index.html';
+  const htmlPath = path.resolve(__dirname, '..', 'index.html');
+  if (!fs.existsSync(htmlPath)) throw new Error(`index.html 不存在：${htmlPath}`);
+  const url = pathToFileURL(htmlPath).href;
   const text = () => page.evaluate(() => document.body.innerText);
   const drawerJSON = () => page.evaluate(() => {
     const pre = document.querySelector('#jsonBody pre.json');
