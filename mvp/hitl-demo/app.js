@@ -68,7 +68,7 @@
     const adj = S.adj[i], cs = S.cosign[i];
     const checks = [
       { k: '平均 Dice ≥ ' + DICE_MIN, v: ag.meanDice, ok: ag.meanDice >= DICE_MIN },
-      { k: 'Krippendorff α ≥ ' + ALPHA_MIN, v: ag.alpha, ok: ag.alpha >= ALPHA_MIN },
+      { k: 'Krippendorff α ≥ ' + ALPHA_MIN, v: ag.alpha, ok: ag.alpha !== null && ag.alpha !== null && ag.alpha >= ALPHA_MIN, text: ag.alpha === null ? '不可判定（可配对单元 < 2）' : undefined },
       { k: '条件复核已完成', v: adj.cosignRequired ? (cs && cs.verdict === 'approve' ? 1 : 0) : 1, ok: !adj.cosignRequired || (cs && cs.verdict === 'approve'), text: adj.cosignRequired ? (cs && cs.verdict === 'approve' ? '通过' : '未通过') : '未触发' },
       { k: '模板允许导出', v: S.template === 'research' ? 1 : 0, ok: S.template === 'research', text: S.template === 'research' ? '科研生产' : '教学实训（拦截）' }
     ];
@@ -137,7 +137,7 @@
   }
   function chip(text, cls) { return '<span class="chip ' + (cls || '') + '">' + esc(text) + '</span>'; }
   function pct(x, d) { return (x * 100).toFixed(d == null ? 1 : d) + '%'; }
-  function fx(x, d) { return Number(x).toFixed(d == null ? 3 : d); }
+  function fx(x, d) { return (x === null || x === undefined) ? '—' : Number(x).toFixed(d == null ? 3 : d); }
   function toast(msg, kind) {
     const t = document.getElementById('toast');
     t.textContent = msg;
@@ -295,10 +295,10 @@
     const me = myCoder();
     return entries.filter(e => {
       if (blind) {
-        if (e.event === 'PREANNOTATION_PRODUCED') return false;
-        if (e.event === 'REVISION_SUBMITTED' && !(me && e.payload.coder === me)) return false;
+        if (e.operation === 'PREANNOTATION_PRODUCED') return false;
+        if (e.operation === 'REVISION_SUBMITTED' && !(me && e.details.coder === me)) return false;
       }
-      if (csBlind && e.event === 'ADJUDICATED') return false;
+      if (csBlind && e.operation === 'ADJUDICATED') return false;
       return true;
     });
   }
@@ -306,10 +306,10 @@
     const visible = projectAudit(S.chain.entries);
     const es = visible.slice(-8).reverse();
     return '<div class="chain">' + es.map(e =>
-      '<div class="chainrow"><span class="sq">#' + e.seq + '</span>' +
-      '<span class="mono dim">' + e.at.slice(11, 19) + '</span>' +
-      '<span class="ev">' + esc(e.event) + '</span>' +
-      '<span class="dim">' + esc(e.actor) + '</span>' +
+      '<div class="chainrow"><span class="sq">#' + (e.index + 1) + '</span>' +
+      '<span class="mono dim">' + e.timestamp.slice(11, 19) + '</span>' +
+      '<span class="ev">' + esc(e.operation) + '</span>' +
+      '<span class="dim">' + esc(e.details.actor) + '</span>' +
       '<span class="hh">' + e.hash.slice(0, 8) + '</span></div>').join('') + '</div>' +
       '<p class="note" style="margin-top:8px">共 ' + S.chain.entries.length + ' 条（当前角色/阶段投影可见 ' + visible.length + ' 条），头哈希 <span class="mono">' + S.chain.prev.slice(0, 12) + '</span></p>';
   }
@@ -358,7 +358,7 @@
       '<div class="banner" style="margin-bottom:10px"><div class="ic">i</div><div>' +
       '盲读隔离不是前端隐藏，是<b>服务端投影</b>：此视图的响应体里没有 <span class="mono">model_*</span> 字段，不是把它们置空。</div></div>' +
       '<button class="btn primary" id="btnSubmit" style="width:100%;justify-content:center">提交并锁定修订</button>' +
-      '<p class="note" style="margin-top:8px">提交后本页只读，修订内容按 <span class="mono">organoid-audit-v1</span> 量化入哈希（坐标按 1e-4 定点，浮点不进原像）。</p>' +
+      '<p class="note" style="margin-top:8px">提交后本页只读，修订内容按 <span class="mono">organoid-audit-v1</span> 规范 JSON（键排序、无空白、原样 UTF-8）计算 SHA-256 入哈希。</p>' +
       '</div></div>' +
       '</div></div>';
   }
@@ -430,7 +430,7 @@
       '<div class="panel"><div class="panel-hd"><h3>一致性指标</h3></div><div class="panel-bd">' +
       '<div class="mgrid">' +
       mcard('平均 Dice', fx(ag.meanDice), ag.meanDice >= DICE_MIN ? 'pass' : 'fail', '门槛 ' + DICE_MIN) +
-      mcard('Krippendorff α', fx(ag.alpha), ag.alpha >= ALPHA_MIN ? 'pass' : 'fail', '门槛 ' + ALPHA_MIN) +
+      mcard('Krippendorff α', fx(ag.alpha), ag.alpha !== null && ag.alpha >= ALPHA_MIN ? 'pass' : 'fail', '门槛 ' + ALPHA_MIN) +
       mcard('检测 F1', fx(ag.meanF1), ag.meanF1 >= 0.85 ? 'pass' : 'warn', '配对平均') +
       mcard('HD95', fx(ag.meanHD95, 1) + '‰', 'warn', '占图像宽度') +
       mcard('争议度', fx(ag.controversy), ag.controversy >= CONTROVERSY_TRIGGER ? 'fail' : 'pass', ag.controversy >= CONTROVERSY_TRIGGER ? '触发复核' : '未触发') +
@@ -539,7 +539,7 @@
     const lastCoder = rank[rank.length - 1].coder;
     const trigger = [];
     if (ag.controversy >= CONTROVERSY_TRIGGER) trigger.push('争议度 ' + fx(ag.controversy) + ' ≥ ' + CONTROVERSY_TRIGGER);
-    if (ag.alpha < ALPHA_MIN) trigger.push('α ' + fx(ag.alpha) + ' 低于门槛 ' + ALPHA_MIN);
+    if (ag.alpha !== null && ag.alpha < ALPHA_MIN) trigger.push('α ' + fx(ag.alpha) + ' 低于门槛 ' + ALPHA_MIN);
 
     const cards = ['A', 'B', 'C'].map(c => {
       const rk = rank.findIndex(r => r.coder === c);
@@ -585,7 +585,7 @@
       '<p class="note" style="margin-bottom:8px">命中下列任一条件即进入 <span class="mono">AWAITING_COSIGN</span>，由第二人独立复核：</p>' +
       '<div class="pill-row">' +
       '<span class="chip ' + (ag.controversy >= CONTROVERSY_TRIGGER ? 'warn' : '') + '">争议度 ≥ ' + CONTROVERSY_TRIGGER + '</span>' +
-      '<span class="chip ' + (ag.alpha < ALPHA_MIN ? 'warn' : '') + '">α 低于门槛</span>' +
+      '<span class="chip ' + (ag.alpha !== null && ag.alpha < ALPHA_MIN ? 'warn' : '') + '">α 低于门槛</span>' +
       '<span class="chip ' + (S.tmpSel === lastCoder ? 'warn' : '') + '">选了模型排序末位</span>' +
       '<span class="chip">首席自行重标</span></div>' +
       (trigger.length ? '<div class="banner warn" style="margin-top:9px"><div class="ic">!</div><div>已命中：' + trigger.join('；') + '</div></div>' : '') +
@@ -978,7 +978,7 @@
     O.pushAudit(S.chain, 'expert:A', 'REVISION_SUBMITTED', {
       sample: S.samples[i].id, coder: 'A', instances: S.rev[i].A.instances.length,
       blind_ms: ms, is_blind_read: true,
-      payload_hash: O.hash64(O.canon(S.rev[i].A.instances))
+      payload_hash: O.canonicalHashPayload(S.rev[i].A.instances)
     });
     S.pending = null; S.selected = null;
     /* 提交后清空该样本的草稿与计时——草稿已物化为修订，不得残留到其他样本 */
@@ -1012,7 +1012,7 @@
     const trig = [];
     if (S.tmpSel === last) trig.push('选了模型排序末位的修订');
     if (ag.controversy >= CONTROVERSY_TRIGGER) trig.push('争议度 ' + fx(ag.controversy));
-    if (ag.alpha < ALPHA_MIN) trig.push('α 低于门槛');
+    if (ag.alpha !== null && ag.alpha < ALPHA_MIN) trig.push('α 低于门槛');
 
     S.adj[i] = {
       selected: S.tmpSel, reasonCode: S.tmpReason, reasonText: S.tmpText || '',
@@ -1077,13 +1077,13 @@
             sample_id: sm.id, coder: c, is_blind_read: true,
             instance_count: S.rev[i][c].instances.length,
             blind_ms: S.rev[i][c].meta ? S.rev[i][c].meta.blindMs : null,
-            payload_hash: O.hash64(O.canon(S.rev[i][c].instances))
+            payload_hash: O.canonicalHashPayload(S.rev[i][c].instances)
           }))
         : ['A', 'B', 'C'].filter(c => S.rev[i][c]).map(c => ({
             sample_id: sm.id, coder: c, is_blind_read: true,
             instance_count: S.rev[i][c].instances.length,
             blind_ms: (blindPhase && c !== me) ? null : (S.rev[i][c].meta ? S.rev[i][c].meta.blindMs : null),
-            payload_hash: O.hash64(O.canon(S.rev[i][c].instances))
+            payload_hash: O.canonicalHashPayload(S.rev[i][c].instances)
           })),
       model_rank: (revealedNow() && !annotator && !cosignerBlindNow()) ? modelRank(i).map((r, k) => ({
         ranking: k + 1, coder: r.coder, agreement_with_model: O.q4(r.dice)
@@ -1091,9 +1091,25 @@
       disagreement: (ag && !(blindPhase && annotator)) ? {
         metric_snapshot: {
           dice_mean: O.q4(ag.meanDice), alpha: O.q4(ag.alpha),
-          det_f1: O.q4(ag.meanF1), hd95: O.q4(ag.meanHD95 / 1000), label_agreement: O.q4(ag.labelAgree)
+          det_f1: O.q4(ag.meanF1), hd95: O.q4(ag.meanHD95 / 1000),
+          label_agreement: O.q4(ag.labelAgree), iou_mean: O.q4(ag.meanIoU),
+          metrics_version: ag.metrics_version,
+          controversy_profile: ag.controversy_profile,
+          controversy: {
+            score: O.q4(ag.controversy),
+            components: {
+              iou: O.q4(ag.controversyComponents.iou),
+              attribute: O.q4(ag.controversyComponents.attribute),
+              confidence: null, preannotation: null
+            },
+            weights: ag.controversyWeights,
+            missing_components: ag.missingComponents
+          }
         },
-        controversy_score: O.q4(ag.controversy), metric_version: 'metric-v1', random_seed: 20261022
+        controversy_score: O.q4(ag.controversy),
+        metrics_version: ag.metrics_version,
+        controversy_profile: ag.controversy_profile,
+        random_seed: 20261022
       } : null,
       adjudication: adj ? (cosignerBlindNow() ? {
         sample_id: sm.id, cosign_required: adj.cosignRequired,
@@ -1111,6 +1127,7 @@
         dissent_text: cs.dissent || null
       } : null,
       audit: {
+        spec_version: O.SPEC_VERSION,
         head_hash: S.chain.prev, entries: S.chain.entries.length,
         chain_verified: O.verifyChain(S.chain).ok
       }
@@ -1157,7 +1174,7 @@
       O.pushAudit(S.chain, 'expert:A', 'REVISION_SUBMITTED', {
         sample: S.samples[i].id, coder: 'A', instances: inst.length, blind_ms: 183000, is_blind_read: true,
         demo_auto_driven: true, note: 'scripted_revision_for_demo_drive_not_human_blind_read',
-        payload_hash: O.hash64(O.canon(inst))
+        payload_hash: O.canonicalHashPayload(inst)
       });
     }
     if (stage !== 'blind') S.revealed[i] = true;

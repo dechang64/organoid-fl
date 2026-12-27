@@ -342,6 +342,7 @@
     const f1 = (2 * tp) / (2 * tp + fp + fn) || 0;
     return {
       meanDice: dice.length ? dice.reduce((a, b) => a + b, 0) / dice.length : 0,
+      meanIoU: m.pairs.length ? m.pairs.reduce((a, p) => a + p.iou, 0) / m.pairs.length : 0,
       minDice: dice.length ? Math.min.apply(null, dice) : 0,
       meanHD95: hd.length ? hd.reduce((a, b) => a + b, 0) / hd.length : 0,
       detF1: f1,
@@ -349,23 +350,27 @@
     };
   }
 
-  /* ---- Krippendorff's α（名义，可缺测） ---- */
+  /* ---- Krippendorff's α（名义，可缺测） ----
+     与 analysis/pipeline/geometry.py:krippendorff_alpha_nominal 同口径：
+     少于两个可配对单元返回 null（不是一个编造的 1.0 或 0.0）。 */
   function alphalNominal(units) {
     // units: [{labels: [l1,l2,l3]}]  null 表示该编码者在此单元缺测
+    const pairable = units.filter(u => u.labels.filter(l => l != null).length >= 2);
+    if (pairable.length < 2) return null;
     const values = [];
-    const seen = {};
-    for (const u of units) {
+    const seen = Object.create(null);
+    for (const u of pairable) {
       for (const l of u.labels) {
         if (l == null) continue;
         if (!seen[l]) { seen[l] = values.length; values.push(l); }
       }
     }
-    if (values.length === 0) return 1;
+    if (values.length === 0) return null;
     const V = values.length;
     const o = [];
     for (let i = 0; i < V; i++) o.push(new Array(V).fill(0));
     let n = 0;
-    for (const u of units) {
+    for (const u of pairable) {
       const ls = u.labels.filter(l => l != null);
       const mu = ls.length;
       if (mu < 2) continue;
@@ -377,7 +382,7 @@
         }
       }
     }
-    if (n === 0) return 1;
+    if (n === 0) return null;
     let sumDiag = 0, sumAll = 0;
     const nv = new Array(V).fill(0);
     for (let i = 0; i < V; i++) {
@@ -436,15 +441,42 @@
     });
   }
 
+  /* 争议度 composite-v1：四分量加权、缺失分量重归一化而非记 0。
+     与 analysis/pipeline/disagreement.py 同权重；confidence/preannotation
+     在契约 M0 无数据来源，明确记缺失并把权重记入快照。 */
+  const WEIGHTS = { iou: 0.50, attribute: 0.30, confidence: 0.10, preannotation: 0.10 };
+  function clamp01(x) { return Math.max(0, Math.min(1, x)); }
+  /* 缺失分量重归一化后返回实际生效权重，与 disagreement.py:_composite 一致 */
+  function compositeScore(components) {
+    const available = {}, missing = {};
+    for (const k of Object.keys(WEIGHTS)) {
+      if (components[k] === null || components[k] === undefined) {
+        missing[k] = 'component not available in this payload';
+      } else {
+        available[k] = components[k];
+      }
+    }
+    const keys = Object.keys(available);
+    if (!keys.length) return { score: null, weights: {}, missing: missing };
+    const total = keys.reduce((a, k) => a + WEIGHTS[k], 0);
+    const weights = {};
+    let num = 0;
+    for (const k of keys) {
+      weights[k] = WEIGHTS[k] / total;
+      num += weights[k] * available[k];
+    }
+    return { score: clamp01(num), weights: weights, missing: missing };
+  }
   function computeAgreement(revisions) {
     const pairs = [[0, 1], [0, 2], [1, 2]];
     const per = pairs.map(p => compareRevisions(revisions[p[0]], revisions[p[1]]));
     const meanDice = per.reduce((a, b) => a + b.meanDice, 0) / per.length;
+    const meanIoU = per.reduce((a, b) => a + b.meanIoU, 0) / per.length;
     const meanF1 = per.reduce((a, b) => a + b.detF1, 0) / per.length;
     const meanHD = per.reduce((a, b) => a + b.meanHD95, 0) / per.length;
     const units = buildUnits(revisions);
     const alpha = alphalNominal(units);
-    // 类别层面的完全一致比例
+    // 类别层面的完全一致比例；无可配对单元则为 null，不伪造 1.0
     let full = 0, counted = 0;
     units.forEach(u => {
       const ls = u.labels.filter(l => l != null);
@@ -452,12 +484,21 @@
       counted++;
       if (ls.every(l => l === ls[0])) full++;
     });
-    const labelAgree = counted ? full / counted : 1;
-    const controversy = Math.max(0, Math.min(1,
-      (1 - meanDice) * 1.25 * 0.62 + (1 - labelAgree) * 0.38));
+    const labelAgree = counted ? full / counted : null;
+    const components = {
+      iou: clamp01(1 - meanIoU),
+      attribute: alpha === null ? null : clamp01(1 - alpha),
+      confidence: null,
+      preannotation: null
+    };
+    if (alpha === null) components.attribute = null;
+    const composite = compositeScore(components);
     return {
-      pairs: per, meanDice, meanF1, meanHD95: meanHD, alpha, labelAgree,
-      units: units.length, controversy
+      pairs: per, meanDice, meanIoU, meanF1, meanHD95: meanHD, alpha, labelAgree,
+      units: units.length, controversy: composite.score,
+      controversyComponents: components, controversyWeights: composite.weights,
+      missingComponents: composite.missing,
+      metrics_version: METRICS_VERSION, controversy_profile: CONTROVERSY_PROFILE
     };
   }
 
@@ -503,63 +544,160 @@
     return { coder: coder, instances: insts };
   }
 
-  /* ---------------- 哈希（演示用，非密码学） ---------------- */
-  function q4(x) { return Math.round(x * 1e4) / 1e4; }
+  /* ---------------- 审计链：organoid-audit-v1 ----------------
+     与 analysis/audit_spec.py、src/blockchain.rs 共享同一规范：
+     SHA-256 作用于 sorted-key / compact / raw-UTF-8 的六字段规范 JSON。
+     Python / Rust / JS 三方共读 tests/fixtures/audit_hash_vectors.json。 */
+  const SPEC_VERSION = 'organoid-audit-v1';
+  const METRICS_VERSION = 'organoid-metrics-v1';
+  const CONTROVERSY_PROFILE = 'composite-v1';
+  /* 整数上界刻意低于 FLOAT_MAX_ABS：1e15 在 JS 是整数、在 Python/Rust 是
+     浮点（写成 1000000000000000.0），若放行会产生只在 JS 成立的摘要。 */
+  const FLOAT_MIN_ABS = 1e-4, FLOAT_MAX_ABS = 1e15, MAX_INT = 999999999999999;
+  function q4(x) { return (x === null || x === undefined) ? null : Math.round(x * 1e4) / 1e4; }
+  function codepointCompare(a, b) {
+    const A = Array.from(a), B = Array.from(b);
+    for (let i = 0; i < Math.min(A.length, B.length); i++) {
+      const ca = A[i].codePointAt(0), cb = B[i].codePointAt(0);
+      if (ca !== cb) return ca - cb;
+    }
+    return A.length - B.length;
+  }
+  /* 规范 JSON：键按 Unicode codepoint 排序、无空白、非 ASCII 原样 UTF-8；
+     浮点限于三语言格式一致域，整数限于 JS 安全非负整数——不合法即拒绝，
+     绝不静默产出一个只在当前语言成立的摘要。 */
   function canon(v) {
     if (v === null || v === undefined) return 'null';
-    if (typeof v === 'number') return Number.isFinite(v) ? String(q4(v)) : 'null';
-    if (typeof v === 'string') return JSON.stringify(v);
     if (typeof v === 'boolean') return v ? 'true' : 'false';
-    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
-    const keys = Object.keys(v).sort();
-    return '{' + keys.map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
-  }
-  function fnv1a(str, basis) {
-    let h = basis >>> 0;
-    for (let i = 0; i < str.length; i++) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) throw new Error('organoid-audit-v1: 非有限浮点无规范形式');
+      if (!Number.isInteger(v)) {
+        const mag = Math.abs(v);
+        if (mag !== 0 && (mag < FLOAT_MIN_ABS || mag >= FLOAT_MAX_ABS))
+          throw new Error('organoid-audit-v1: 浮点超出跨语言安全域 [1e-4, 1e15)');
+        return String(v);
+      }
+      if (v < 0 || v > MAX_INT) throw new Error('organoid-audit-v1: 整数须为非负且 < 1e15');
+      return String(v);
     }
-    return ('00000000' + h.toString(16)).slice(-8);
+    if (typeof v === 'string') return JSON.stringify(v);
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+    if (typeof v === 'object') {
+      const keys = Object.keys(v).sort(codepointCompare);
+      return '{' + keys.map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+    }
+    throw new Error('organoid-audit-v1: 类型 ' + typeof v + ' 无规范 JSON 形式');
   }
-  function hash64(str) {
-    return fnv1a(str, 0x811c9dc5) + fnv1a(str + '#s', 0x01000193);
+  const SHA256_K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+  function sha256Hex(message) {
+    const bytes = typeof message === 'string'
+      ? (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(message) : utf8Manual(message))
+      : new Uint8Array(message);
+    const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+    const buf = new Uint8Array(padLen);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    const dv = new DataView(buf.buffer);
+    const bitLen = bytes.length * 8;
+    dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(padLen - 4, bitLen >>> 0, false);
+    const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const w = new Uint32Array(64);
+    for (let off = 0; off < padLen; off += 64) {
+      for (let t = 0; t < 16; t++) w[t] = dv.getUint32(off + t * 4, false);
+      for (let t = 16; t < 64; t++) {
+        const s0 = rotr(w[t-15],7) ^ rotr(w[t-15],18) ^ (w[t-15] >>> 3);
+        const s1 = rotr(w[t-2],17) ^ rotr(w[t-2],19) ^ (w[t-2] >>> 10);
+        w[t] = (w[t-16] + s0 + w[t-7] + s1) >>> 0;
+      }
+      let a=H[0], b=H[1], c=H[2], d=H[3], e=H[4], f=H[5], g=H[6], h=H[7];
+      for (let t = 0; t < 64; t++) {
+        const S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + SHA256_K[t] + w[t]) >>> 0;
+        const S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+      H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+    }
+    return H.map(x => ('00000000' + x.toString(16)).slice(-8)).join('');
   }
+  function utf8Manual(str) {
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        const lo = str.charCodeAt(i + 1);
+        if (lo >= 0xdc00 && lo <= 0xdfff) {
+          c = 0x10000 + ((c - 0xd800) << 10) + (lo - 0xdc00); i++;
+        }
+      }
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+    return new Uint8Array(out);
+  }
+  function canonicalPreimage(index, timestamp, operation, details, prev_hash, nonce) {
+    if (typeof operation !== 'string' || typeof timestamp !== 'string' || typeof (prev_hash || '') !== 'string')
+      throw new Error('organoid-audit-v1: operation/timestamp/prev_hash 必须是字符串');
+    return canon({
+      details: details || {}, index: index, nonce: nonce || 0,
+      operation: operation, prev_hash: prev_hash || '', timestamp: timestamp
+    });
+  }
+  function canonicalHash(index, timestamp, operation, details, prev_hash, nonce) {
+    return sha256Hex(canonicalPreimage(index, timestamp, operation, details, prev_hash, nonce));
+  }
+  function canonicalHashPayload(value) { return sha256Hex(canon(value)); }
 
-  function newChain() {
-    return { entries: [], prev: '0000000000000000' };
-  }
+  function newChain() { return { entries: [], prev: '0', spec_version: SPEC_VERSION }; }
   function pushAudit(chain, actor, event, payload) {
-    const body = { seq: chain.entries.length + 1, at: payload._at || nowISO(), actor: actor, event: event, payload: payload };
-    delete body.payload._at;
-    const preimage = canon({ prev: chain.prev, seq: body.seq, at: body.at, actor: body.actor, event: body.event, payload: body.payload });
-    body.prev = chain.prev;
-    body.hash = hash64(preimage);
-    chain.entries.push(body);
-    chain.prev = body.hash;
-    return body;
+    const details = Object.assign({}, payload || {});
+    delete details._at;
+    details.actor = actor;
+    const index = chain.entries.length;
+    const timestamp = (payload && payload._at) || nowISO();
+    const block = {
+      index: index, timestamp: timestamp, operation: event, details: details,
+      prev_hash: chain.prev, nonce: 0, spec_version: SPEC_VERSION
+    };
+    block.hash = canonicalHash(index, timestamp, event, details, chain.prev, 0);
+    chain.entries.push(block);
+    chain.prev = block.hash;
+    return block;
   }
   function verifyChain(chain) {
-    let prev = '0000000000000000';
+    let prev = '0';
     for (let i = 0; i < chain.entries.length; i++) {
       const e = chain.entries[i];
-      const preimage = canon({ prev: prev, seq: e.seq, at: e.at, actor: e.actor, event: e.event, payload: e.payload });
-      const expect = hash64(preimage);
-      if (e.prev !== prev || e.hash !== expect) return { ok: false, badAt: i + 1 };
+      if (e.index !== i || e.prev_hash !== prev || e.spec_version !== SPEC_VERSION)
+        return { ok: false, badAt: i + 1 };
+      let expect;
+      try { expect = canonicalHash(e.index, e.timestamp, e.operation, e.details, e.prev_hash, e.nonce || 0); }
+      catch (_) { return { ok: false, badAt: i + 1 }; }
+      if (e.hash !== expect) return { ok: false, badAt: i + 1 };
       prev = e.hash;
     }
     return { ok: true, badAt: 0 };
   }
 
-  function nowISO() {
-    const d = new Date();
-    const p = n => ('0' + n).slice(-2);
-    /* 审计时间戳必须带真实本地时区偏移——硬编码 +08:00 会让跨时区机器产生失真元数据 */
-    const off = -d.getTimezoneOffset();
-    const tz = (off >= 0 ? '+' : '-') + p(Math.floor(Math.abs(off) / 60)) + ':' + p(Math.abs(off) % 60);
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' +
-           p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + tz;
-  }
+  function nowISO() { return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'); }
   function fmtDur(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
     return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
@@ -567,11 +705,13 @@
 
   global.ORG = {
     TAXONOMY, CLS, STRATA,
+    SPEC_VERSION, METRICS_VERSION, CONTROVERSY_PROFILE, WEIGHTS,
     mulberry32, blob, centroid, area, convexHull,
     buildSamples, renderFluoro, drawInstances,
     modelPreannotate, scriptedExpert,
     polyMask, maskIoU, diceOf, matchSets, compareRevisions, computeAgreement,
     alphalNominal, buildUnits, hd95,
-    canon, hash64, newChain, pushAudit, verifyChain, nowISO, fmtDur, q4
+    canon, sha256Hex, canonicalPreimage, canonicalHash, canonicalHashPayload,
+    newChain, pushAudit, verifyChain, nowISO, fmtDur, q4
   };
 })(window);

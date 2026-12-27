@@ -139,7 +139,7 @@ jobs:
         run: cargo test --all-targets
 
   hitl-e2e:
-    name: HITL MVP e2e (23 assertions) + single-file parity
+    name: HITL MVP e2e (23) + contract parity (22) + single-file parity
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -161,6 +161,11 @@ jobs:
       - name: Single-file HTML parity (four-file source is authoritative)
         # 防止有人改了 app.js/data.js 却忘了重新生成外发单文件版（F-09）。
         run: node mvp/hitl-demo/build_single_file.js --check
+
+      - name: Contract-layer parity (shared vectors, alpha guard, composite-v1)
+        # 无浏览器依赖：校验 organoid-audit-v1 共享向量与指标口径不漂移。
+        working-directory: mvp/hitl-demo/tests
+        run: npm run test:parity
 
       - name: Run 23 e2e assertions
         working-directory: mvp/hitl-demo/tests

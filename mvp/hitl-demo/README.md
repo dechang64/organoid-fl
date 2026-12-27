@@ -34,12 +34,12 @@ node build_single_file.js --check  # 校验是否同步（CI 用，不同步则 
 - 样本图像为**程序化合成**（确定性种子，mulberry32），非真实显微图像。
 - 指标为**真实几何计算**：200px 掩膜栅格化 → IoU≥0.5 贪心匹配 → 配对 Dice/F1/HD95；α 经「IoU 连通分量 + 并查集」建跨编码者单元后按名义尺度计算（可缺测），非对真值循环论证。
 - 专家 B/C 为脚本化模拟（真值 + 不同幅度形变；C 在粘连层合并实例、低对比层改变类别）。
-- 审计哈希用 FNV-1a 双基，**非密码学**，页面内有标注；正式实现按 `analysis/audit_spec.py` 的 `organoid-audit-v1`。
-- 契约对象字段名与 PRD 第七章一致（Task / Revision / Disagreement / Adjudication / Cosign / StratumLabel），坐标入哈希前按 1e-4 量化。
+- 审计链已对齐 `organoid-audit-v1`：同步纯 JS SHA-256 + 六字段规范 JSON（键按 codepoint 排序、compact、原样 UTF-8、受限浮点域），Python / Rust / JS 三方共享 `tests/fixtures/audit_hash_vectors.json` 12 条向量全部一致。
+- 争议度采用 `composite-v1`（iou 0.50 / attribute 0.30 / confidence 0.10 / preannotation 0.10，缺失分量重归一化并记录实际权重），`metrics_version=organoid-metrics-v1`；Krippendorff α 在可配对单元 < 2 时返回 `null`，不伪造 1.0。
 
 ## 下一步
 
 - 多边形顶点编辑与撤销栈（当前只能重画）
 - 导出契约 JSON 下载
 - S-002~S-005 全链路演示聚焦
-- 与本仓库契约层（`analysis/schema.py`、`analysis/audit_spec.py`、`analysis/contracts/`）的真实对接——届时把指标与哈希换成共享实现，前端只做投影。
+- 与本仓库契约层（`analysis/pipeline/`、`analysis/contracts/`）的真实服务端对接：由 FastAPI 承担鉴权、存储与导出闸门，前端退化为纯投影层。
