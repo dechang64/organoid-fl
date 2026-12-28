@@ -42,4 +42,4 @@ node build_single_file.js --check  # 校验是否同步（CI 用，不同步则 
 - 多边形顶点编辑与撤销栈（当前只能重画）
 - 导出契约 JSON 下载
 - S-002~S-005 全链路演示聚焦
-- 与本仓库契约层（`analysis/pipeline/`、`analysis/contracts/`）的真实服务端对接：由 FastAPI 承担鉴权、存储与导出闸门，前端退化为纯投影层。
+- 与本仓库契约层的真实服务端对接已完成：见 `analysis/server/ui/` 的**服务端多角色控制台**（FastAPI `/ui`）。演示版保留本地合成数据用于离线演示；产品形态以服务端控制台为准——token 鉴权、无角色下拉框、投影由 `view_task()` 在数据层完成。

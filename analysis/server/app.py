@@ -34,10 +34,11 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Any, Callable, Mapping, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from analysis.contracts.entities import AnnotationProtocol
@@ -351,6 +352,19 @@ def create_app(
     def health() -> dict[str, Any]:
         return {"ok": True, "service": "organoid-hitl", "chain_valid": service.chain.verify()["valid"]}
 
+    ui_dir = Path(__file__).resolve().parent / "ui"
+    ui_assets = {"console.css": "text/css; charset=utf-8", "console.js": "application/javascript; charset=utf-8"}
+
+    @app.get("/ui", include_in_schema=False)
+    def ui_index() -> FileResponse:
+        return FileResponse(ui_dir / "index.html", media_type="text/html; charset=utf-8")
+
+    @app.get("/ui/{asset}", include_in_schema=False)
+    def ui_asset(asset: str) -> FileResponse:
+        if asset not in ui_assets:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown console asset")
+        return FileResponse(ui_dir / asset, media_type=ui_assets[asset])
+
     @app.post("/auth/token")
     def login(body: TokenRequest) -> dict[str, Any]:
         account = resolved_accounts.get(body.username)
@@ -361,6 +375,40 @@ def create_app(
             "token_type": "bearer",
             "actor_id": body.username,
         }
+
+    @app.get("/api/v1/me")
+    def me(principal: PrincipalDep) -> dict[str, Any]:
+        """Who the signed token says this caller is. Read-only, never a role selector."""
+        return {
+            "actor_id": principal.actor_id,
+            "platform_roles": sorted(r.value for r in principal.platform_roles),
+        }
+
+    @app.get("/api/v1/tasks")
+    def list_tasks(principal: PrincipalDep) -> dict[str, Any]:
+        """Task IDs this caller may actually open, as decided by viewer_for_task."""
+        candidates = (
+            store.list_ids("task")
+            if Role.PROJECT_OWNER in principal.platform_roles
+            else sorted(
+                {
+                    str(row["task_id"])
+                    for row in (
+                        json.loads(payload["payload"])
+                        for payload in store.iter_rows("assignment")
+                    )
+                    if row.get("assignee_id") == principal.actor_id
+                }
+            )
+        )
+        visible = []
+        for task_id in candidates:
+            try:
+                viewer_for_task(task_id, principal, store)
+            except HTTPException:
+                continue
+            visible.append(task_id)
+        return {"tasks": visible}
 
     @app.get("/api/v1/tasks/{task_id}/view")
     def view(task_id: str, principal: PrincipalDep) -> dict[str, Any]:

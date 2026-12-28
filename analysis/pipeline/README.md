@@ -104,8 +104,9 @@ M0 冻结了契约（`analysis/contracts/`），这里是按契约跑起来的�
 
 FastAPI 切片把上面的写/读/导出能力暴露为 HTTP，**身份来自 HMAC 签名 bearer token，角色来自持久化 Assignment 或签名平台角色**，不存在前端传 `viewer_role` 的入口：
 
-- `POST /auth/token` 签发；`ORGANOID_API_SECRET` 缺失即拒绝启动，无默认密钥。
-- `GET /api/v1/tasks/{id}/view` 只返回 `view_task()` 投影；`/matrix`、`/audit` 限复核角色；`/export` 限 PROJECT_OWNER 且过 P-11 闸门。
+- `POST /auth/token` 签发；`ORGANOID_API_SECRET` 缺失即拒绝启动，无默认密钥。`GET /api/v1/me` 只读返回签名身份与平台角色，不提供角色切换。
+- `GET /api/v1/tasks` 只列出该 caller 实际有权打开的任务；`GET /api/v1/tasks/{id}/view` 只返回 `view_task()` 投影；`/matrix`、`/audit` 限复核角色；`/export` 限 PROJECT_OWNER 且过 P-11 闸门。
 - 写路径：`POST /api/v1/tasks`、`/api/v1/tasks/{id}/publish`，以及 `/api/v1/tasks/{id}/samples/{sid}/{stratum,submit,supplement,reveal,request-adjudication,adjudicate,admit-to-dataset}`。
 - 条件复核：`POST /api/v1/projects/{pid}/policies/{cosign,gate}`（PROJECT_OWNER）；`POST /api/v1/tasks/{id}/samples/{sid}/cosign/{lock,reveal,decide}`（平台 COSIGNER，P-09 顺序由服务端推导）。
-- 启动：`uvicorn analysis.server.app:default_app --factory`（依赖见 `requirements-server.txt`）。
+- 控制台：`GET /ui` 提供零依赖静态前端（`analysis/server/ui/`），**无角色下拉框**，登录后只渲染服务端投影对象，写操作与导出全部走真实 API；服务端拒绝即显示拒绝原因。
+- 启动：`uvicorn analysis.server.app:default_app --factory`（依赖见 `requirements-server.txt`；需设置 `ORGANOID_API_SECRET`、`ORGANOID_API_ACCOUNTS` 与 `ORGANOID_DB_PATH`）。

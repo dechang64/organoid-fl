@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>类器官标注平台 · 服务端多角色控制台</title>
+<link rel="stylesheet" href="/ui/console.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><b>类器官标注平台</b><span>服务端多角色控制台</span></div>
+  <div class="topmeta">
+    <span class="chip" id="chainChip">审计链 —</span>
+    <span class="identity" id="identity">未登录</span>
+    <button class="ghostbtn hidden" id="btnLogout">登出</button>
+  </div>
+</header>
+
+<section class="login-wrap" id="loginView">
+  <form class="login-card" id="loginForm">
+    <h1>身份登录</h1>
+    <p class="hint">角色由服务端签名令牌与已存 Assignment 决定；本控制台不提供角色切换。</p>
+    <label>账号 <input id="username" autocomplete="username" required></label>
+    <label>密码 <input id="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">登录</button>
+    <p class="err" id="loginErr"></p>
+  </form>
+</section>
+
+<main class="shell hidden" id="workbench">
+  <div class="taskbar">
+    <span class="label">可访问任务</span>
+    <div class="task-tabs" id="taskTabs"></div>
+    <button class="ghostbtn" id="btnRefresh">刷新</button>
+    <button class="ghostbtn" id="btnJson">服务端投影 JSON</button>
+  </div>
+
+  <div class="columns">
+    <div class="main-col">
+      <section class="card" id="overview"></section>
+      <section id="samples"></section>
+    </div>
+    <aside class="side-col">
+      <section class="card" id="actions">
+        <h2>写操作（服务端裁决）</h2>
+        <p class="hint">按钮仅表示可发起请求；权限与状态转移由服务端拒绝或接受。</p>
+        <div id="actionBody"></div>
+      </section>
+      <section class="card" id="matrixPanel"><h2>指标矩阵</h2><div id="matrixBody"></div></section>
+      <section class="card" id="auditPanel"><h2>审计与存储校验</h2><div id="auditBody"></div></section>
+      <section class="card" id="exportPanel"><h2>训练导出</h2><div id="exportBody"></div></section>
+    </aside>
+  </div>
+</main>
+
+<aside class="drawer" id="drawer">
+  <div class="drawer-hd">
+    <h3>服务端投影对象（P-01）</h3>
+    <div class="spacer"></div>
+    <span class="chip" id="jsonBytes">—</span>
+    <button class="ghostbtn" id="btnJsonClose">关闭</button>
+  </div>
+  <div class="drawer-bd"><pre class="json" id="jsonBody"></pre></div>
+</aside>
+
+<div id="toast"></div>
+
+<script src="/ui/console.js"></script>
+</body>
+</html>
