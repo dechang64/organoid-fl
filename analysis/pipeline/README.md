@@ -89,9 +89,16 @@ M0 冻结了契约（`analysis/contracts/`），这里是按契约跑起来的�
 ## M3 进展与余项（按依赖排序）
 
 1. ✅ `Adjudication` 写入路径：`request_adjudication` 从实体推导 `supplements_collected`（不新增状态缓存列）、`adjudicate` 校验平台裁决角色 / 理由码与签名必填 / 选定盲读修订（P-03 / P-05），并把裁决接入 `view_task` 投影。尚未覆盖合并/重标/退回三种动作与 D-09 条件复核（`AWAITING_COSIGN` 保持默认关闭）。
-2. ⬜ 条件复核触发四条 + `AWAITING_COSIGN` 可达性（D-09 默认关闭 → 需要显式开）。
-3. ✅ 导出闸门：`build_export_envelope` / `export_training_set` 从 store 组装闭环信封，`verify()` 与 `check_training_export()` 双闸门 fail-closed；教学模板或 ANNOTATOR 来源修订均被拒。`IN_DATASET`（`admit_to_dataset`）仍待接入。
-4. ⬜ 争议度 Top-10% 分位需要项目内分布，`metric_matrix` 已经提供所需输入。
+2. ✅ 条件复核（D-09 / P-09）：`CosignPolicy` 默认关闭；显式开启后，四条触发（项目内争议度 Top 10%、α 低于 N 档下限、首席选模型排序末位、自行重标）由 `adjudicate` 计算并让状态机自动走 `request_cosign`（平台步骤，首席不能自选是否复核）。`lock_cosign_choice` → `reveal_cosign` → `decide_cosign` 与 `Cosign` 实体共同保证 P-09：未锁定独立选择且未揭示前，投影层不返回首席结论、理由或预标注。
+3. ✅ 导出与入库闸门：`build_export_envelope` / `export_training_set` 从 store 组装闭环信封，`verify()` 与 `check_training_export()` 双闸门 fail-closed；教学模板或 ANNOTATOR 来源修订均被拒。`admit_to_dataset` 按 `GatePolicy` 的 D-07 分档阈值判定 `IN_DATASET` 或 `NEEDS_IMPROVEMENT`，未达标返回具体失败维度；α 不可定义或门槛未标定一律 fail-closed。
+4. ⬜ 争议度 Top-10% 分位的项目内分布已由 `_project_controversy_scores()` 接入 D-09；PRD 4.5 验收「Top-20 命中率 ≥ 80%」的首席「确有争议」回溯标注与统计仍待项目侧数据。
+
+## 策略配置（D-07 / D-09）
+
+两个策略存 `SQLiteStore` 的 meta 表并写审计块，不藏在代码默认值里：
+
+- `CosignPolicy(enabled=False, top_fraction=0.10, alpha_min_by_n={})`：默认关闭，开启须 PROJECT_OWNER 显式署名。
+- `GatePolicy(thresholds_by_n={})`：按冗余 N 分别标定，缺 N 档配置直接拒绝入库，不跨 N 借用阈值。
 
 ## 服务端多角色 API（`analysis/server/`）
 
@@ -99,5 +106,6 @@ FastAPI 切片把上面的写/读/导出能力暴露为 HTTP，**身份来自 HM
 
 - `POST /auth/token` 签发；`ORGANOID_API_SECRET` 缺失即拒绝启动，无默认密钥。
 - `GET /api/v1/tasks/{id}/view` 只返回 `view_task()` 投影；`/matrix`、`/audit` 限复核角色；`/export` 限 PROJECT_OWNER 且过 P-11 闸门。
-- 写路径：`POST /api/v1/tasks`、`/api/v1/tasks/{id}/publish`，以及 `/api/v1/tasks/{id}/samples/{sid}/{stratum,submit,supplement,reveal,request-adjudication,adjudicate}`。
+- 写路径：`POST /api/v1/tasks`、`/api/v1/tasks/{id}/publish`，以及 `/api/v1/tasks/{id}/samples/{sid}/{stratum,submit,supplement,reveal,request-adjudication,adjudicate,admit-to-dataset}`。
+- 条件复核：`POST /api/v1/projects/{pid}/policies/{cosign,gate}`（PROJECT_OWNER）；`POST /api/v1/tasks/{id}/samples/{sid}/cosign/{lock,reveal,decide}`（平台 COSIGNER，P-09 顺序由服务端推导）。
 - 启动：`uvicorn analysis.server.app:default_app --factory`（依赖见 `requirements-server.txt`）。

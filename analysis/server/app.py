@@ -41,10 +41,11 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from analysis.contracts.entities import AnnotationProtocol
-from analysis.contracts.enums import Role
+from analysis.contracts.enums import CosignVerdict, Role
 from analysis.contracts.exchange import ExportRefused
 from analysis.contracts.hashing import canonical_json
 from analysis.contracts.templates import get_template
+from analysis.pipeline.policy import CosignPolicy, GatePolicy, GateThreshold
 from analysis.pipeline.service import AnnotationService, IllegalTransition, ServiceError
 from analysis.pipeline.store import SQLiteStore
 
@@ -219,6 +220,31 @@ class AdjudicateRequest(BaseModel):
     evidence_ref: Optional[str] = None
 
 
+class CosignPolicyRequest(BaseModel):
+    enabled: bool = False
+    top_fraction: float = 0.10
+    alpha_min_by_n: dict[str, float] = {}
+
+
+class GateThresholdRequest(BaseModel):
+    detection_f1_min: float
+    alpha_min: float
+    dice_mean_min: Optional[float] = None
+
+
+class GatePolicyRequest(BaseModel):
+    thresholds_by_n: dict[str, GateThresholdRequest] = {}
+
+
+class CosignLockRequest(BaseModel):
+    choice: str
+
+
+class CosignDecideRequest(BaseModel):
+    verdict: CosignVerdict
+    dissent_text: Optional[str] = None
+
+
 # ── authentication dependencies ────────────────────────────────────
 
 
@@ -238,8 +264,15 @@ def _require_owner(principal: PrincipalDep) -> Principal:
     return principal
 
 
+def _require_cosigner(principal: PrincipalDep) -> Principal:
+    if Role.COSIGNER not in principal.platform_roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "requires platform role cosigner")
+    return principal
+
+
 PrincipalDep = Annotated[Principal, Depends(_principal_from_header)]
 OwnerDep = Annotated[Principal, Depends(_require_owner)]
+CosignerDep = Annotated[Principal, Depends(_require_cosigner)]
 
 
 def _assignment_roles(task_id: str, actor_id: str, store: SQLiteStore) -> frozenset[Role]:
@@ -267,7 +300,12 @@ def viewer_for_task(task_id: str, principal: Principal, store: SQLiteStore) -> R
         )
     if assigned:
         return next(iter(assigned))
-    for role in (Role.CHIEF_EXPERT, Role.REVIEWER, Role.PROJECT_OWNER):
+    if {Role.COSIGNER, Role.CHIEF_EXPERT} <= principal.platform_roles:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "cosigner may not also be the chief expert (D-09 independence)",
+        )
+    for role in (Role.COSIGNER, Role.CHIEF_EXPERT, Role.REVIEWER, Role.PROJECT_OWNER):
         if role in principal.platform_roles:
             return role
     raise HTTPException(
@@ -332,7 +370,9 @@ def create_app(
     @app.get("/api/v1/tasks/{task_id}/matrix")
     def matrix(task_id: str, principal: PrincipalDep) -> dict[str, Any]:
         role = viewer_for_task(task_id, principal, store)
-        privileged = {Role.PROJECT_OWNER, Role.CHIEF_EXPERT, Role.REVIEWER}
+        # P-09: the cosigner must see the three revisions' metrics before
+        # locking an independent choice; the adjudication stays withheld.
+        privileged = {Role.PROJECT_OWNER, Role.CHIEF_EXPERT, Role.REVIEWER, Role.COSIGNER}
         if role not in privileged:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "metric matrix is restricted to the review cast")
         return _run(lambda: service.metric_matrix(task_id))
@@ -480,6 +520,93 @@ def create_app(
                 evidence_ref=body.evidence_ref,
             ).to_dict()
         )
+
+    @app.post("/api/v1/projects/{project_id}/policies/cosign")
+    def set_cosign_policy(
+        project_id: str, body: CosignPolicyRequest, principal: OwnerDep
+    ) -> dict[str, Any]:
+        policy = CosignPolicy(
+            enabled=body.enabled,
+            top_fraction=body.top_fraction,
+            alpha_min_by_n={int(k): v for k, v in body.alpha_min_by_n.items()},
+        )
+        return _run(
+            lambda: service.set_cosign_policy(policy, actor_id=principal.actor_id).to_dict()
+        )
+
+    @app.post("/api/v1/projects/{project_id}/policies/gate")
+    def set_gate_policy(
+        project_id: str, body: GatePolicyRequest, principal: OwnerDep
+    ) -> dict[str, Any]:
+        policy = GatePolicy(
+            thresholds_by_n={
+                int(n): GateThreshold(
+                    detection_f1_min=t.detection_f1_min,
+                    alpha_min=t.alpha_min,
+                    dice_mean_min=t.dice_mean_min,
+                )
+                for n, t in body.thresholds_by_n.items()
+            }
+        )
+        return _run(
+            lambda: service.set_gate_policy(policy, actor_id=principal.actor_id).to_dict()
+        )
+
+    @app.post("/api/v1/tasks/{task_id}/samples/{sample_id}/cosign/lock")
+    def lock_cosign_choice(
+        task_id: str, sample_id: str, body: CosignLockRequest, principal: CosignerDep
+    ) -> dict[str, Any]:
+        return _run(
+            lambda: service.lock_cosign_choice(
+                task_id,
+                sample_id,
+                actor_id=principal.actor_id,
+                actor_role=Role.COSIGNER,
+                choice=body.choice,
+            ).to_dict()
+        )
+
+    @app.post("/api/v1/tasks/{task_id}/samples/{sample_id}/cosign/reveal")
+    def reveal_cosign(
+        task_id: str, sample_id: str, principal: CosignerDep
+    ) -> dict[str, Any]:
+        return _run(
+            lambda: service.reveal_cosign(
+                task_id,
+                sample_id,
+                actor_id=principal.actor_id,
+                actor_role=Role.COSIGNER,
+            ).to_dict()
+        )
+
+    @app.post("/api/v1/tasks/{task_id}/samples/{sample_id}/cosign/decide")
+    def decide_cosign(
+        task_id: str, sample_id: str, body: CosignDecideRequest, principal: CosignerDep
+    ) -> dict[str, Any]:
+        return _run(
+            lambda: service.decide_cosign(
+                task_id,
+                sample_id,
+                actor_id=principal.actor_id,
+                actor_role=Role.COSIGNER,
+                verdict=body.verdict,
+                dissent_text=body.dissent_text,
+            ).to_dict()
+        )
+
+    @app.post("/api/v1/tasks/{task_id}/samples/{sample_id}/admit-to-dataset")
+    def admit_to_dataset(
+        task_id: str, sample_id: str, principal: OwnerDep
+    ) -> dict[str, Any]:
+        passed, failures = _run(
+            lambda: service.admit_to_dataset(
+                task_id,
+                sample_id,
+                actor_id=principal.actor_id,
+                actor_role=Role.PROJECT_OWNER,
+            )
+        )
+        return {"passed": passed, "failures": failures}
 
     return app
 

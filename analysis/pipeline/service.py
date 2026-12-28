@@ -55,7 +55,7 @@ from analysis.contracts.entities import (
     StratumLabel,
     Task,
 )
-from analysis.contracts.enums import AssignmentState, Role, SampleState
+from analysis.contracts.enums import AssignmentState, CosignVerdict, Role, SampleState
 from analysis.contracts.exchange import (
     FORMAT_VERSION,
     ExchangeEnvelope,
@@ -78,6 +78,12 @@ from analysis.pipeline.disagreement import (
     compute_disagreement as analyse_disagreement,
 )
 from analysis.pipeline.geometry import CoderPayload, GeometryError
+from analysis.pipeline.policy import (
+    CosignPolicy,
+    GatePolicy,
+    cosign_triggers,
+    evaluate_gate,
+)
 from analysis.pipeline.store import StoreError, SQLiteStore
 from analysis.pipeline.stratum import StratumRuleError
 from analysis.pipeline.stratum import label_stratum as build_stratum_label
@@ -94,6 +100,40 @@ class AnnotationService:
         self.store = store
         self.chain = PersistentAuditChain(store)
         self._machine = sample_machine()
+
+    # ── project-level policy (D-07 / D-09) ──────────────────────────
+
+    def set_cosign_policy(
+        self, policy: CosignPolicy, *, actor_id: str, now: Optional[str] = None
+    ) -> CosignPolicy:
+        """Explicitly enable or disable conditional cosign (default: off)."""
+        self.store.set_meta("cosign_policy", json.dumps(policy.to_dict(), sort_keys=True))
+        self.chain.append(
+            "cosign_policy_set",
+            {"actor_id": actor_id, "policy": policy.to_dict()},
+            timestamp=now,
+        )
+        return policy
+
+    def cosign_policy(self) -> CosignPolicy:
+        payload = self.store.get_meta("cosign_policy")
+        return CosignPolicy.from_dict(json.loads(payload)) if payload else CosignPolicy()
+
+    def set_gate_policy(
+        self, policy: GatePolicy, *, actor_id: str, now: Optional[str] = None
+    ) -> GatePolicy:
+        """Calibrate per-N consistency thresholds (D-07); no silent fallback."""
+        self.store.set_meta("gate_policy", json.dumps(policy.to_dict(), sort_keys=True))
+        self.chain.append(
+            "gate_policy_set",
+            {"actor_id": actor_id, "policy": policy.to_dict()},
+            timestamp=now,
+        )
+        return policy
+
+    def gate_policy(self) -> GatePolicy:
+        payload = self.store.get_meta("gate_policy")
+        return GatePolicy.from_dict(json.loads(payload)) if payload else GatePolicy()
 
     # ── task creation ────────────────────────────────────────────────
 
@@ -790,17 +830,51 @@ class AnnotationService:
             signature_meaning=signature_meaning,
             decided_at=stamp,
         )
-        # Advance first: a failed guard (e.g. D-09 cosign due) must not leave a
-        # signed decision beside a sample that never reached ADJUDICATED.
-        self._apply(
-            task,
-            sample_id,
-            "adjudicate",
-            actor_id=actor_id,
-            actor_role=actor_role,
-            now=now,
-        )
-        self.store.put(record)
+        # Advance first: a failed guard must not leave a signed decision beside
+        # a sample that never reached its destination state. When D-09 fires,
+        # the same signed decision opens AWAITING_COSIGN and the trigger rules
+        # are pinned before any cosigner is allowed to see it (P-09).
+        triggers = self._cosign_triggers_for(task, sample_id, record)
+        if triggers:
+            # request_cosign is a platform step: the machine decides whether the
+            # signed decision opens AWAITING_COSIGN, not the chief.
+            result = self._apply(
+                task,
+                sample_id,
+                "request_cosign",
+                actor_id=actor_id,
+                actor_role=Role.SYSTEM,
+                now=now,
+                pending_adjudication=record,
+            )
+            self.store.put(record)
+            rule_key = f"cosign_rule:{task_id}:{sample_id}"
+            self.store.set_meta(rule_key, ",".join(triggers))
+            self.chain.append(
+                "cosign_due",
+                {
+                    "task_id": task_id,
+                    "sample_id": sample_id,
+                    "actor_id": actor_id,
+                    "adjudication_id": record.id,
+                    "adjudication_hash": record.content_hash(),
+                    "selector_id": actor_id,
+                    "trigger_rules": list(triggers),
+                    "guard_evidence_hash": result.audit["guard_evidence_hash"],
+                },
+                timestamp=now,
+            )
+        else:
+            self._apply(
+                task,
+                sample_id,
+                "adjudicate",
+                actor_id=actor_id,
+                actor_role=actor_role,
+                now=now,
+                pending_adjudication=record,
+            )
+            self.store.put(record)
         self.chain.append(
             "adjudication_recorded",
             {
@@ -816,6 +890,266 @@ class AnnotationService:
         )
         return record
 
+    # ── conditional cosign (D-09, P-09) ─────────────────────────────
+
+    def _cosigns_for_sample(self, task_id: str, sample_id: str) -> list[Cosign]:
+        return sorted(
+            (
+                Cosign.from_dict(p)
+                for p in self._payloads("cosign")
+                if p.get("sample_id") == sample_id
+                and str(p.get("id", "")).startswith(f"{task_id}:{sample_id}:cosign")
+            ),
+            key=lambda c: c.id,
+        )
+
+    def _require_cosigner(self, task: Task, actor_role: Role) -> None:
+        spec = get_template(task.template)
+        if actor_role is not Role.COSIGNER or actor_role not in spec.roles_for("cosign_approve"):
+            raise ServiceError(
+                f"{actor_role.value!r} may not perform conditional cosign under "
+                f"template {task.template!r}; COSIGNER is required"
+            )
+
+    def lock_cosign_choice(
+        self,
+        task_id: str,
+        sample_id: str,
+        *,
+        actor_id: str,
+        actor_role: Role,
+        choice: str,
+        now: Optional[str] = None,
+    ) -> Cosign:
+        """P-09 step 1: the cosigner commits an independent choice *before*
+        seeing the chief's conclusion, reason, or the model ranking."""
+        task = self._task(task_id)
+        self._require_cosigner(task, actor_role)
+        if self._sample_state(task_id, sample_id) is not SampleState.AWAITING_COSIGN:
+            raise ServiceError(
+                f"sample {sample_id} is {self._sample_state(task_id, sample_id).value}; "
+                "cosign requires AWAITING_COSIGN (D-09 must be enabled and triggered)"
+            )
+        existing = self._cosigns_for_sample(task_id, sample_id)
+        if existing and existing[-1].blind_choice is not None:
+            raise ServiceError(f"cosign choice for {sample_id} is already locked")
+        blind_ids = {
+            r.id for r in self._revisions_for_sample(task_id, sample_id) if r.is_blind_read
+        }
+        if choice not in blind_ids:
+            raise ServiceError(
+                f"blind choice {choice!r} is not an independent blind revision of "
+                f"sample {sample_id!r}"
+            )
+        adjudications = [
+            p for p in self._payloads("adjudication") if p.get("sample_id") == sample_id
+        ]
+        if not adjudications:
+            raise ServiceError(f"sample {sample_id} has no chief adjudication to cosign")
+        stamp = now or _now()
+        record = Cosign(
+            id=f"{task_id}:{sample_id}:cosign{len(existing) + 1}",
+            sample_id=sample_id,
+            adjudication_id=str(adjudications[-1]["id"]),
+            trigger_rule=self.store.get_meta(f"cosign_rule:{task_id}:{sample_id}")
+            or "project_rule_unspecified",
+            cosigner_id=actor_id,
+            blind_choice=choice,
+            blind_choice_locked_at=stamp,
+            verdict=None,
+            dissent_text=None,
+            revealed_at=None,
+            decided_at=None,
+        )
+        self.store.put(record)
+        self.chain.append(
+            "cosign_choice_locked",
+            {
+                "task_id": task_id,
+                "sample_id": sample_id,
+                "cosign_id": record.id,
+                "cosign_hash": record.content_hash(),
+                "cosigner_id": actor_id,
+                "choice_hash": content_hash({"blind_choice": choice}),
+            },
+            timestamp=now,
+        )
+        return record
+
+    def reveal_cosign(
+        self,
+        task_id: str,
+        sample_id: str,
+        *,
+        actor_id: str,
+        actor_role: Role,
+        now: Optional[str] = None,
+    ) -> Cosign:
+        """P-09 step 2: only after the independent choice is locked may the
+        chief's conclusion be revealed to the cosigner."""
+        task = self._task(task_id)
+        self._require_cosigner(task, actor_role)
+        existing = self._cosigns_for_sample(task_id, sample_id)
+        if not existing or existing[-1].blind_choice_locked_at is None:
+            raise ServiceError(f"sample {sample_id} has no locked cosign choice to reveal")
+        previous = existing[-1]
+        if previous.revealed_at is not None:
+            raise ServiceError(f"sample {sample_id} cosign conclusion was already revealed")
+        stamp = now or _now()
+        record = Cosign(
+            id=previous.id,
+            sample_id=previous.sample_id,
+            adjudication_id=previous.adjudication_id,
+            trigger_rule=previous.trigger_rule,
+            cosigner_id=previous.cosigner_id,
+            blind_choice=previous.blind_choice,
+            blind_choice_locked_at=previous.blind_choice_locked_at,
+            verdict=previous.verdict,
+            dissent_text=previous.dissent_text,
+            revealed_at=stamp,
+            decided_at=previous.decided_at,
+        )
+        if record.cosigner_id != actor_id:
+            raise ServiceError(
+                f"cosign for {sample_id} belongs to {record.cosigner_id!r}, not {actor_id!r}"
+            )
+        self.store.put(record, overwrite=True)
+        self.chain.append(
+            "cosign_revealed",
+            {
+                "task_id": task_id,
+                "sample_id": sample_id,
+                "cosign_id": record.id,
+                "cosign_hash": record.content_hash(),
+                "actor_id": actor_id,
+            },
+            timestamp=now,
+        )
+        return record
+
+    def decide_cosign(
+        self,
+        task_id: str,
+        sample_id: str,
+        *,
+        actor_id: str,
+        actor_role: Role,
+        verdict: CosignVerdict,
+        dissent_text: Optional[str] = None,
+        now: Optional[str] = None,
+    ) -> Cosign:
+        """P-09 step 3: approve to ADJUDICATED, or reject back to the chief."""
+        task = self._task(task_id)
+        self._require_cosigner(task, actor_role)
+        if self._sample_state(task_id, sample_id) is not SampleState.AWAITING_COSIGN:
+            raise ServiceError(
+                f"sample {sample_id} is {self._sample_state(task_id, sample_id).value}; "
+                "cosign decision requires AWAITING_COSIGN"
+            )
+        verdict = CosignVerdict(verdict)
+        if verdict is CosignVerdict.REJECT and not (dissent_text or "").strip():
+            raise ServiceError("dissent_text is required when rejecting a cosign (P-09)")
+        existing = self._cosigns_for_sample(task_id, sample_id)
+        if not existing or existing[-1].revealed_at is None:
+            raise ServiceError(f"sample {sample_id} chief conclusion has not been revealed")
+        previous = existing[-1]
+        if previous.cosigner_id != actor_id:
+            raise ServiceError(
+                f"cosign for {sample_id} belongs to {previous.cosigner_id!r}, not {actor_id!r}"
+            )
+        stamp = now or _now()
+        record = Cosign(
+            id=previous.id,
+            sample_id=previous.sample_id,
+            adjudication_id=previous.adjudication_id,
+            trigger_rule=previous.trigger_rule,
+            cosigner_id=previous.cosigner_id,
+            blind_choice=previous.blind_choice,
+            blind_choice_locked_at=previous.blind_choice_locked_at,
+            verdict=verdict,
+            dissent_text=dissent_text,
+            revealed_at=previous.revealed_at,
+            decided_at=stamp,
+        )
+        # Guard reads pending_verdict so a refusal leaves the previous record untouched.
+        self._apply(
+            task,
+            sample_id,
+            "cosign_approve" if verdict is CosignVerdict.APPROVE else "cosign_reject",
+            actor_id=actor_id,
+            actor_role=actor_role,
+            now=now,
+            pending_verdict=verdict,
+        )
+        self.store.put(record, overwrite=True)
+        self.chain.append(
+            "cosign_decided",
+            {
+                "task_id": task_id,
+                "sample_id": sample_id,
+                "cosign_id": record.id,
+                "cosign_hash": record.content_hash(),
+                "cosigner_id": actor_id,
+                "verdict": verdict.value,
+            },
+            timestamp=now,
+        )
+        return record
+
+    # ── dataset admission gate (D-07 / PRD 6.2) ─────────────────────
+
+    def admit_to_dataset(
+        self,
+        task_id: str,
+        sample_id: str,
+        *,
+        actor_id: str,
+        actor_role: Role,
+        now: Optional[str] = None,
+    ) -> tuple[bool, list[str]]:
+        """Evaluate per-N consistency thresholds; admit or return for improvement.
+
+        Returns ``(passed, failures)`` so a refusal names the exact dimension
+        that missed its threshold rather than a bare gate error.
+        """
+        if actor_role is not Role.PROJECT_OWNER:
+            raise ServiceError(
+                f"{actor_role.value!r} may not admit {sample_id!r} to the dataset; "
+                "PROJECT_OWNER is required"
+            )
+        task = self._task(task_id)
+        state = self._sample_state(task_id, sample_id)
+        if state is not SampleState.ADJUDICATED:
+            raise ServiceError(
+                f"sample {sample_id} is {state.value}; admission requires ADJUDICATED"
+            )
+        passed, failures = self.gate_result(task_id, sample_id)
+        self._apply(
+            task,
+            sample_id,
+            "admit_to_dataset" if passed else "return_for_improvement",
+            actor_id=actor_id,
+            actor_role=Role.SYSTEM,
+            now=now,
+            gate_override=passed,
+        )
+        self.chain.append(
+            "dataset_gate_evaluated",
+            {
+                "task_id": task_id,
+                "sample_id": sample_id,
+                "actor_id": actor_id,
+                "passed": passed,
+                "failures": failures,
+                "gate_policy": self.gate_policy().to_dict(),
+                "destination": (
+                    SampleState.IN_DATASET if passed else SampleState.NEEDS_IMPROVEMENT
+                ).value,
+            },
+            timestamp=now,
+        )
+        return passed, failures
+
     # ── projected read path (P-01) ───────────────────────────────────
 
     def view_task(
@@ -824,7 +1158,7 @@ class AnnotationService:
         *,
         viewer_role: Role,
         viewer_id: str,
-        cosign_locked: bool = False,
+        cosign_locked: Optional[bool] = None,
     ) -> dict[str, Any]:
         """What one viewer may see, as data rather than as a filtered view.
 
@@ -856,6 +1190,24 @@ class AnnotationService:
             if revision.is_blind_read:
                 submitted[revision.sample_id] = submitted.get(revision.sample_id, 0) + 1
 
+        cosigns = [
+            Cosign.from_dict(p)
+            for p in self._payloads("cosign")
+            if p.get("sample_id") in task.image_scope
+        ]
+        if cosign_locked is None:
+            # P-09 is an ordering invariant derived from stored cosign records,
+            # never from a caller-supplied flag: the chief's conclusion stays
+            # hidden until this viewer has locked a choice AND been revealed it.
+            own = [
+                c
+                for c in cosigns
+                if c.cosigner_id == viewer_id
+                and c.blind_choice_locked_at is not None
+                and c.revealed_at is not None
+            ]
+            cosign_locked = bool(own)
+
         return project_task(
             task=task,
             protocol=protocol,
@@ -873,7 +1225,7 @@ class AnnotationService:
                 for p in self._payloads("adjudication")
                 if p.get("sample_id") in task.image_scope
             ],
-            cosigns=[],
+            cosigns=cosigns,
             stratums=[
                 label
                 for label in (self.stratum(s) for s in task.image_scope)
@@ -1193,7 +1545,74 @@ class AnnotationService:
             raise ServiceError(f"no state row for sample {sample_id!r} of task {task_id!r}")
         return SampleState(states[sample_id]["state"])
 
-    def _facts(self, task: Task, sample_id: str, *, submitted: Optional[int] = None) -> TransitionFacts:
+    def _project_controversy_scores(self, project_id: str) -> dict[str, Optional[float]]:
+        """Controversy scores across every task of one project (D-09 trigger 1).
+
+        Top 10% is a project-level distribution, not a per-task one: a single
+        sample cannot be "in the top 10%" of itself.
+        """
+        scores: dict[str, Optional[float]] = {}
+        for payload in self._payloads("task"):
+            if payload.get("project_id") != project_id:
+                continue
+            task_id = str(payload["id"])
+            for row in self.metric_matrix(task_id)["rows"]:
+                scores[f"{task_id}:{row['sample_id']}"] = row["controversy_score"]
+        return scores
+
+    def _cosign_triggers_for(
+        self, task: Task, sample_id: str, adjudication: Adjudication
+    ) -> tuple[str, ...]:
+        """Evaluate D-09's four triggers from stored entities (PRD 4.6)."""
+        policy = self.cosign_policy()
+        if not policy.enabled:
+            return ()
+        disagreements = self._disagreements_for_sample(task.id, sample_id)
+        ranks = [
+            ModelRank.from_dict(p)
+            for p in self._payloads("model_rank")
+            if p.get("sample_id") == sample_id
+        ]
+        scores = self._project_controversy_scores(task.project_id)
+        return cosign_triggers(
+            policy=policy,
+            sample_id=f"{task.id}:{sample_id}",
+            controversy_scores=scores,
+            alpha=(
+                (disagreements[-1].metric_snapshot.get("alpha") or {}).get("alpha")
+                if disagreements
+                else None
+            ),
+            last_model_rank_revision_id=(ranks[-1].ranking[-1] if ranks else None),
+            selected_revision_id=adjudication.selected_revision_id,
+            reason_code=adjudication.reason_code,
+            redundancy_n=task.redundancy_n,
+        )
+
+    def gate_result(self, task_id: str, sample_id: str) -> tuple[bool, list[str]]:
+        """Per-sample D-07 admission decision plus concrete failure reasons."""
+        task = self._task(task_id)
+        threshold = self.gate_policy().for_n(task.redundancy_n)
+        disagreements = self._disagreements_for_sample(task_id, sample_id)
+        snapshot = disagreements[-1].metric_snapshot if disagreements else {}
+        pairs = snapshot.get("pairs", {})
+        metrics = {
+            "detection_f1": _mean_of(pairs.values(), "detection_f1"),
+            "alpha": (snapshot.get("alpha") or {}).get("alpha"),
+            "dice_mean": _mean_of(pairs.values(), "dice_mean"),
+        }
+        return evaluate_gate(threshold, metrics)
+
+    def _facts(
+        self,
+        task: Task,
+        sample_id: str,
+        *,
+        submitted: Optional[int] = None,
+        pending_adjudication: Optional[Adjudication] = None,
+        pending_verdict: Optional[CosignVerdict] = None,
+        gate_override: Optional[bool] = None,
+    ) -> TransitionFacts:
         states = self.store.sample_states(task.id)
         row = states.get(sample_id, {})
         count = submitted
@@ -1215,6 +1634,24 @@ class AnnotationService:
             for r in self._revisions_for_sample(task.id, sample_id)
             if not r.is_blind_read
         }
+        disagreements = self._disagreements_for_sample(task.id, sample_id)
+        adjudications = sorted(
+            (
+                Adjudication.from_dict(p)
+                for p in self._payloads("adjudication")
+                if p.get("sample_id") == sample_id
+            ),
+            key=lambda a: a.id,
+        )
+        adjudication = pending_adjudication or (adjudications[-1] if adjudications else None)
+        policy = self.cosign_policy()
+        triggers = (
+            self._cosign_triggers_for(task, sample_id, adjudication)
+            if adjudication is not None
+            else ()
+        )
+        cosigns = self._cosigns_for_sample(task.id, sample_id)
+        verdict = pending_verdict or (cosigns[-1].verdict if cosigns else None)
         return TransitionFacts(
             template=get_template(task.template),
             redundancy_n=task.redundancy_n,
@@ -1222,7 +1659,11 @@ class AnnotationService:
             reveal_done=bool(row.get("reveal_done")),
             supplements_collected=bool(revealed)
             and all(a.id in supplemented for a in revealed),
-            disagreement_computed=bool(self._disagreements_for_sample(task.id, sample_id)),
+            disagreement_computed=bool(disagreements),
+            cosign_enabled=policy.enabled,
+            cosign_triggered=bool(triggers),
+            cosign_verdict=verdict,
+            gate_passed=bool(gate_override) if gate_override is not None else False,
         )
 
     def _apply(
@@ -1234,6 +1675,9 @@ class AnnotationService:
         actor_id: str,
         actor_role: Role,
         now: Optional[str] = None,
+        pending_adjudication: Optional[Adjudication] = None,
+        pending_verdict: Optional[CosignVerdict] = None,
+        gate_override: Optional[bool] = None,
     ):
         """Run one machine transition for one sample and persist everything it
         changes: the per-sample state, the aggregate Task, and one audit block
@@ -1242,7 +1686,13 @@ class AnnotationService:
         result = self._machine.apply(
             self._sample_state(task.id, sample_id),
             operation,
-            self._facts(task, sample_id),
+            self._facts(
+                task,
+                sample_id,
+                pending_adjudication=pending_adjudication,
+                pending_verdict=pending_verdict,
+                gate_override=gate_override,
+            ),
             actor_role=actor_role,
             actor_id=actor_id,
         )
