@@ -105,6 +105,8 @@ jobs:
           python -m pytest tests -q --tb=short 2>&1 | tee pytest-output.txt
           status=$?
           if [ "$status" -ne 0 ]; then
+            detail=$(grep -E "^(FAILED|ERROR|E   |ImportError|ModuleNotFoundError|.*Error:)" pytest-output.txt | head -n 8 | tr '\n' '|')
+            echo "::error::pytest failed ($(python --version)): ${detail:0:1200}"
             {
               echo "### pytest failure ($(python --version))"
               echo '```text'
