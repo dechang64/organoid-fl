@@ -98,7 +98,21 @@ jobs:
       - name: Run the test suite
         # Several tests load the cross-language fixtures and one spawns a Node
         # process, so keep the working directory at the repository root.
-        run: python -m pytest tests -q
+        # On failure, mirror the tail of pytest's output into the step summary
+        # so the cause is visible without admin rights to download job logs.
+        run: |
+          set -o pipefail
+          python -m pytest tests -q --tb=short 2>&1 | tee pytest-output.txt
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### pytest failure ($(python --version))"
+              echo '```text'
+              tail -n 80 pytest-output.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
 
       - name: Verify the float-domain claim
         # Checks that Python never falls back to exponent notation inside the
