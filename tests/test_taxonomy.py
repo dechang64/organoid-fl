@@ -210,7 +210,20 @@ class TestDataYamlImport(unittest.TestCase):
                 tax.keys, ("organoid0", "organoid1", "organoid3", "spheroid"), f"from {path}"
             )
             checked += 1
-        self.assertGreater(checked, 0, "expected at least one real data.yaml in the repo")
+        if checked == 0:
+            # data/ and fl_detect_results/ real dataset files are gitignored;
+            # a clean CI checkout has none. The four-class import path is still
+            # covered on every runner by test_four_class_fixture_imports below.
+            self.skipTest("no real 4-class data.yaml in this checkout (data/ is gitignored)")
+
+    def test_four_class_fixture_imports(self):
+        """The four-class YOLO import path is verified even on a clean checkout."""
+        path = os.path.join(REPO_ROOT, "tests", "fixtures", "organoid_four_class_data.yaml")
+        tax = taxonomy_from_data_yaml(path, register=False)
+        self.assertEqual(
+            tax.keys, ("organoid0", "organoid1", "organoid3", "spheroid")
+        )
+        self.assertEqual(tax.n_classes, 4)
 
     def test_multiorg_balanced_imports_to_two_classes(self):
         path = os.path.join(REPO_ROOT, "datasets", "multiorg_balanced", "data.yaml")

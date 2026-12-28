@@ -1,0 +1,14 @@
+# Tracked four-class YOLO data.yaml fixture for taxonomy import tests.
+# Real dataset files under data/ and fl_detect_results/ are gitignored and
+# therefore absent from a clean CI checkout.
+path: tests/fixtures/organoid_four_class
+train: train
+val: val
+test: test
+
+nc: 4
+names:
+  0: organoid0
+  1: organoid1
+  2: organoid3
+  3: spheroid
