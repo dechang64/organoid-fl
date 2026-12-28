@@ -44,15 +44,24 @@ import time
 from typing import Any, Iterable, Mapping, Optional
 
 from analysis.contracts.entities import (
+    Adjudication,
     AnnotationProtocol,
     Assignment,
     ContractValidationError,
+    Cosign,
     Disagreement,
+    ModelRank,
     Revision,
     StratumLabel,
     Task,
 )
 from analysis.contracts.enums import AssignmentState, Role, SampleState
+from analysis.contracts.exchange import (
+    FORMAT_VERSION,
+    ExchangeEnvelope,
+    ExportRefused,
+    check_training_export,
+)
 from analysis.contracts.hashing import content_hash
 from analysis.contracts.projection import ProjectionContext, project_task
 from analysis.contracts.state_machine import (
@@ -643,6 +652,170 @@ class AnnotationService:
         )
         return revision
 
+    # ── adjudication (M3, PRD 7.2 / P-03 / P-05) ────────────────────
+
+    def request_adjudication(
+        self, task_id: str, sample_id: str, *, actor_id: str, now: Optional[str] = None
+    ) -> Task:
+        """Close the supplement window: IN_REVIEW → AWAITING_ADJUDICATION.
+
+        ``supplements_collected`` is derived from the entities rather than a
+        cached flag on ``sample_states``: a cached boolean is one more copy that
+        can drift from the rows it claims to summarise, while the presence of a
+        non-blind revision for every revealed assignment *is* the fact the guard
+        asks about.
+        """
+        task = self._task(task_id)
+        state = self._sample_state(task_id, sample_id)
+        if state is not SampleState.IN_REVIEW:
+            raise ServiceError(
+                f"sample {sample_id} is {state.value}; the supplement window can be "
+                "closed only from IN_REVIEW"
+            )
+        revealed = [
+            a
+            for a in self._assignments_for_sample(task_id, sample_id)
+            if a.state is AssignmentState.REVEALED
+        ]
+        if not revealed:
+            raise ServiceError(f"sample {sample_id} has no revealed assignments")
+        missing = [
+            a.assignee_id
+            for a in revealed
+            if not any(not r.is_blind_read for r in self._revisions_for_assignment(a.id))
+        ]
+        if missing:
+            raise ServiceError(
+                f"cannot close the supplement window for {sample_id}: "
+                f"{sorted(missing)} have not filed a supplement (PRD 4.5)"
+            )
+        if task.redundancy_n >= 2 and not self._disagreements_for_sample(task_id, sample_id):
+            raise ServiceError(
+                f"sample {sample_id} has no disagreement analysis; PRD 4.6 makes it "
+                "a precondition of entering AWAITING_ADJUDICATION"
+            )
+        result = self._apply(
+            task,
+            sample_id,
+            "request_adjudication",
+            actor_id=actor_id,
+            actor_role=Role.SYSTEM,
+            now=now,
+        )
+        # Platform step (no role cast): the machine refuses any human actor_role
+        # so nobody can claim an automatic transition, while the audit chain
+        # still records who closed the window.
+        self.chain.append(
+            "supplement_window_closed",
+            {
+                "task_id": task_id,
+                "sample_id": sample_id,
+                "actor_id": actor_id,
+                "revealed_assignments": len(revealed),
+                "guard_evidence_hash": result.audit["guard_evidence_hash"],
+            },
+            timestamp=now,
+        )
+        return self._task(task_id)
+
+    def adjudicate(
+        self,
+        task_id: str,
+        sample_id: str,
+        *,
+        actor_id: str,
+        actor_role: Role,
+        selected_revision_id: str,
+        reason_code: str,
+        reason_text: str,
+        signature_meaning: str,
+        evidence_ref: Optional[str] = None,
+        now: Optional[str] = None,
+    ) -> Adjudication:
+        """Sign the final decision: AWAITING_ADJUDICATION → ADJUDICATED.
+
+        P-03 makes both the reason code and its free-text explanation mandatory;
+        P-05 binds the signature to a specific *blind* revision and to a stated
+        meaning ("谁、何时、依据什么、是否采纳模型建议"). The entity validates the
+        text fields, and this method validates identity, state, revision scope
+        and evidence before advancing the machine so a refusal leaves no record.
+        """
+        task = self._task(task_id)
+        spec = get_template(task.template)
+        allowed_roles = spec.roles_for("adjudicate")
+        if actor_role not in allowed_roles:
+            raise ServiceError(
+                f"{actor_id!r} holds platform role {actor_role.value!r}, which may not "
+                f"adjudicate under template {task.template!r}; allowed: "
+                f"{sorted(r.value for r in allowed_roles)}"
+            )
+        state = self._sample_state(task_id, sample_id)
+        if state is not SampleState.AWAITING_ADJUDICATION:
+            raise ServiceError(
+                f"sample {sample_id} is {state.value}; adjudication requires "
+                "AWAITING_ADJUDICATION (supplement window closed first)"
+            )
+        selected = [
+            r
+            for r in self._revisions_for_sample(task_id, sample_id)
+            if r.id == selected_revision_id
+        ]
+        if not selected:
+            raise ServiceError(
+                f"revision {selected_revision_id!r} does not belong to sample {sample_id!r}"
+            )
+        if not selected[0].is_blind_read:
+            raise ServiceError(
+                f"revision {selected_revision_id!r} is a supplement; P-05 binds the "
+                "signed decision to an independent blind read"
+            )
+        disagreements = self._disagreements_for_sample(task_id, sample_id)
+        resolved_evidence = evidence_ref or (disagreements[-1].regions_ref if disagreements else "")
+        if not resolved_evidence.strip():
+            raise ServiceError("evidence_ref is required when no disagreement regions exist")
+        stamp = now or _now()
+        existing = [
+            p
+            for p in self._payloads("adjudication")
+            if p.get("sample_id") == sample_id
+        ]
+        record = Adjudication(
+            id=f"{task_id}:{sample_id}:adj{len(existing) + 1}",
+            sample_id=sample_id,
+            selected_revision_id=selected_revision_id,
+            selector_id=actor_id,
+            reason_code=reason_code,
+            reason_text=reason_text,
+            evidence_ref=resolved_evidence,
+            signature_meaning=signature_meaning,
+            decided_at=stamp,
+        )
+        # Advance first: a failed guard (e.g. D-09 cosign due) must not leave a
+        # signed decision beside a sample that never reached ADJUDICATED.
+        self._apply(
+            task,
+            sample_id,
+            "adjudicate",
+            actor_id=actor_id,
+            actor_role=actor_role,
+            now=now,
+        )
+        self.store.put(record)
+        self.chain.append(
+            "adjudication_recorded",
+            {
+                "task_id": task_id,
+                "sample_id": sample_id,
+                "adjudication_id": record.id,
+                "adjudication_hash": record.content_hash(),
+                "selected_revision_id": selected_revision_id,
+                "selector_id": actor_id,
+                "reason_code": reason_code,
+            },
+            timestamp=now,
+        )
+        return record
+
     # ── projected read path (P-01) ───────────────────────────────────
 
     def view_task(
@@ -695,7 +868,11 @@ class AnnotationService:
                 d for s in task.image_scope for d in self._disagreements_for_sample(task_id, s)
             ],
             model_ranks=[],
-            adjudications=[],
+            adjudications=[
+                Adjudication.from_dict(p)
+                for p in self._payloads("adjudication")
+                if p.get("sample_id") in task.image_scope
+            ],
             cosigns=[],
             stratums=[
                 label
@@ -768,6 +945,92 @@ class AnnotationService:
                 ),
             },
         }
+
+    # ── exchange envelope & export gate (M3, P-11 / D-10) ───────────
+
+    def build_export_envelope(
+        self,
+        task_id: str,
+        *,
+        exported_at: Optional[str] = None,
+        enforce_gate: bool = True,
+    ) -> ExchangeEnvelope:
+        """Assemble one task's closed envelope from stored contract entities.
+
+        The same ``ExchangeEnvelope`` class used by the importer builds the
+        bytes, so a producer and a consumer cannot disagree about which
+        collections exist or what the content hash covers. ``verify()`` reports
+        every cross-entity problem at once; a malformed store fails here rather
+        than producing an envelope that a peer rejects later.
+
+        ``enforce_gate=False`` exists only for verifiers inspecting a refused
+        teaching export; the normal path calls ``export_training_set``.
+        """
+        task = self._task(task_id)
+        protocol_payload = self.store.get("annotation_protocol", task.protocol_id)
+        if protocol_payload is None:
+            raise ServiceError(
+                f"task {task_id} has no stored protocol {task.protocol_id!r}; "
+                "PRD 7.4 requires the rules to travel with exported labels"
+            )
+        scope = set(task.image_scope)
+        stratums = [
+            label
+            for label in (self.stratum(s) for s in task.image_scope)
+            if label is not None
+        ]
+        envelope = ExchangeEnvelope(
+            format_version=FORMAT_VERSION,
+            node_id=task.node_id,
+            template=task.template,
+            exported_at=exported_at or _now(),
+            protocol=AnnotationProtocol.from_dict(protocol_payload),
+            task=task,
+            samples=tuple(task.image_scope),
+            assignments=self._assignments_for_task(task_id),
+            revisions=[r for r in self._all_revisions() if r.sample_id in scope],
+            disagreements=[
+                d
+                for s in task.image_scope
+                for d in self._disagreements_for_sample(task_id, s)
+            ],
+            model_ranks=[
+                ModelRank.from_dict(p)
+                for p in self._payloads("model_rank")
+                if p.get("sample_id") in scope
+            ],
+            adjudications=[
+                Adjudication.from_dict(p)
+                for p in self._payloads("adjudication")
+                if p.get("sample_id") in scope
+            ],
+            cosigns=[
+                Cosign.from_dict(p)
+                for p in self._payloads("cosign")
+                if p.get("sample_id") in scope
+            ],
+            stratums=stratums,
+        )
+        problems = envelope.verify()
+        if problems:
+            raise ServiceError(
+                f"task {task_id} cannot produce a valid envelope:\n  - "
+                + "\n  - ".join(problems)
+            )
+        if enforce_gate:
+            check_training_export(envelope)
+        return envelope
+
+    def export_training_set(
+        self, task_id: str, *, exported_at: Optional[str] = None
+    ) -> bytes:
+        """Canonical bytes for an approved training-set export (P-11).
+
+        Raises ``ExportRefused`` for a teaching template or for any envelope
+        containing ANNOTATOR-sourced revisions, even if its template field was
+        mislabelled as research.
+        """
+        return self.build_export_envelope(task_id, exported_at=exported_at).dump()
 
     # ── read back ────────────────────────────────────────────────────
 
@@ -942,11 +1205,24 @@ class AnnotationService:
                     if a.state is AssignmentState.SUBMITTED
                 ]
             )
+        revealed = [
+            a
+            for a in self._assignments_for_sample(task.id, sample_id)
+            if a.state is AssignmentState.REVEALED
+        ]
+        supplemented = {
+            r.assignment_id
+            for r in self._revisions_for_sample(task.id, sample_id)
+            if not r.is_blind_read
+        }
         return TransitionFacts(
             template=get_template(task.template),
             redundancy_n=task.redundancy_n,
             blind_reads_submitted=count,
             reveal_done=bool(row.get("reveal_done")),
+            supplements_collected=bool(revealed)
+            and all(a.id in supplemented for a in revealed),
+            disagreement_computed=bool(self._disagreements_for_sample(task.id, sample_id)),
         )
 
     def _apply(
@@ -1038,6 +1314,7 @@ __all__ = [  # the re-exports let a caller catch machine and storage errors
     # without importing two modules
     "AnnotationService",
     "ContractValidationError",
+    "ExportRefused",
     "IllegalTransition",
     "ServiceError",
     "StoreError",

@@ -79,57 +79,61 @@ class PersistentAuditChain:
         domain raises rather than entering the chain, because a digest that
         depends on the writing language is not evidence.
         """
-        head = self.head()
-        if head is None:  # pragma: no cover - genesis is created in __init__
-            raise ChainError("chain has no genesis block")
-        block = {
-            "index": head["index"] + 1,
-            "timestamp": timestamp or _utc_now(),
-            "operation": operation,
-            "details": details,
-            "prev_hash": head["hash"],
-            "nonce": nonce,
-        }
-        block["hash"] = canonical_hash(
-            index=block["index"],
-            timestamp=block["timestamp"],
-            operation=block["operation"],
-            details=block["details"],
-            prev_hash=block["prev_hash"],
-            nonce=block["nonce"],
-        )
-        self._write(block)
+        with self._store._lock:
+            head = self.head()
+            if head is None:  # pragma: no cover - genesis is created in __init__
+                raise ChainError("chain has no genesis block")
+            block = {
+                "index": head["index"] + 1,
+                "timestamp": timestamp or _utc_now(),
+                "operation": operation,
+                "details": details,
+                "prev_hash": head["hash"],
+                "nonce": nonce,
+            }
+            block["hash"] = canonical_hash(
+                index=block["index"],
+                timestamp=block["timestamp"],
+                operation=block["operation"],
+                details=block["details"],
+                prev_hash=block["prev_hash"],
+                nonce=block["nonce"],
+            )
+            self._write(block)
         return block
 
     def _write(self, block: dict[str, Any]) -> None:
-        self._store._conn.execute(
-            "INSERT INTO audit_blocks "
-            "(index_, timestamp, operation, details, prev_hash, nonce, hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                block["index"],
-                block["timestamp"],
-                block["operation"],
-                json.dumps(block["details"], ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-                block["prev_hash"],
-                block["nonce"],
-                block["hash"],
-            ),
-        )
-        self._store._conn.commit()
+        with self._store._lock:
+            self._store._conn.execute(
+                "INSERT INTO audit_blocks "
+                "(index_, timestamp, operation, details, prev_hash, nonce, hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    block["index"],
+                    block["timestamp"],
+                    block["operation"],
+                    json.dumps(block["details"], ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    block["prev_hash"],
+                    block["nonce"],
+                    block["hash"],
+                ),
+            )
+            self._store._conn.commit()
 
     # ── reading ──────────────────────────────────────────────────────
 
     def head(self) -> Optional[dict[str, Any]]:
-        row = self._store._conn.execute(
-            "SELECT * FROM audit_blocks ORDER BY index_ DESC LIMIT 1"
-        ).fetchone()
+        with self._store._lock:
+            row = self._store._conn.execute(
+                "SELECT * FROM audit_blocks ORDER BY index_ DESC LIMIT 1"
+            ).fetchone()
         return _row_to_block(row) if row is not None else None
 
     def blocks(self) -> list[dict[str, Any]]:
-        rows = self._store._conn.execute(
-            "SELECT * FROM audit_blocks ORDER BY index_ ASC"
-        ).fetchall()
+        with self._store._lock:
+            rows = self._store._conn.execute(
+                "SELECT * FROM audit_blocks ORDER BY index_ ASC"
+            ).fetchall()
         return [_row_to_block(row) for row in rows]
 
     def verify(self) -> dict[str, Any]:

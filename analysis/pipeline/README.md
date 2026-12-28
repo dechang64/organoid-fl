@@ -86,9 +86,18 @@ M0 冻结了契约（`analysis/contracts/`），这里是按契约跑起来的�
 
 3. **`AWAITING_ADJUDICATION` 的入口（`request_adjudication`，守卫 `supplements_collected`）按 PRD 属于 S4，M2 未实现。** 补充修订的"收齐"因此还没有闭环动作；M3 需要新增一个事实列（`sample_states` 已是缓存，加列即可）与一次首席显式关闭窗口的操作。
 
-## M3 的开工清单（按依赖排序）
+## M3 进展与余项（按依赖排序）
 
-1. `Adjudication` 写入路径：四种动作（选定 / 合并 / 重标 / 退回）、理由码必填（P-03）、签名绑定（P-05）。
-2. 条件复核触发四条 + `AWAITING_COSIGN` 可达性（D-09 默认关闭 → 需要显式开）。
-3. 门槛与导出闸门：`ExchangeEnvelope` 组装（`build_envelope`）、`check_training_export` 接在写路径上、`IN_DATASET` 只接受已签记录。
-4. 争议度 Top-10% 分位需要项目内分布，`metric_matrix` 已经提供所需输入。
+1. ✅ `Adjudication` 写入路径：`request_adjudication` 从实体推导 `supplements_collected`（不新增状态缓存列）、`adjudicate` 校验平台裁决角色 / 理由码与签名必填 / 选定盲读修订（P-03 / P-05），并把裁决接入 `view_task` 投影。尚未覆盖合并/重标/退回三种动作与 D-09 条件复核（`AWAITING_COSIGN` 保持默认关闭）。
+2. ⬜ 条件复核触发四条 + `AWAITING_COSIGN` 可达性（D-09 默认关闭 → 需要显式开）。
+3. ✅ 导出闸门：`build_export_envelope` / `export_training_set` 从 store 组装闭环信封，`verify()` 与 `check_training_export()` 双闸门 fail-closed；教学模板或 ANNOTATOR 来源修订均被拒。`IN_DATASET`（`admit_to_dataset`）仍待接入。
+4. ⬜ 争议度 Top-10% 分位需要项目内分布，`metric_matrix` 已经提供所需输入。
+
+## 服务端多角色 API（`analysis/server/`）
+
+FastAPI 切片把上面的写/读/导出能力暴露为 HTTP，**身份来自 HMAC 签名 bearer token，角色来自持久化 Assignment 或签名平台角色**，不存在前端传 `viewer_role` 的入口：
+
+- `POST /auth/token` 签发；`ORGANOID_API_SECRET` 缺失即拒绝启动，无默认密钥。
+- `GET /api/v1/tasks/{id}/view` 只返回 `view_task()` 投影；`/matrix`、`/audit` 限复核角色；`/export` 限 PROJECT_OWNER 且过 P-11 闸门。
+- 写路径：`POST /api/v1/tasks`、`/api/v1/tasks/{id}/publish`，以及 `/api/v1/tasks/{id}/samples/{sid}/{stratum,submit,supplement,reveal,request-adjudication,adjudicate}`。
+- 启动：`uvicorn analysis.server.app:default_app --factory`（依赖见 `requirements-server.txt`）。

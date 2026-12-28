@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from typing import Any, Iterator, Mapping, Optional
 
 from analysis.contracts.entities import ContractEntity
@@ -77,13 +78,17 @@ class SQLiteStore:
     def __init__(self, path: str) -> None:
         #: ``:memory:`` is allowed and used by the unit tests; every other path
         #: is what makes the restart test meaningful.
-        self._conn = sqlite3.connect(path)
+        #: ``check_same_thread=False`` plus ``_lock`` lets FastAPI's worker
+        #: threadpool share one store safely without giving up serialisation.
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        if path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        with self._lock:
+            if path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
         self.path = path
 
     # ── entities ─────────────────────────────────────────────────────
@@ -114,41 +119,45 @@ class SQLiteStore:
             raise StoreError(
                 f"{type(entity).__name__} has no id; pass key= to say what it is keyed by"
             )
-        try:
-            self._conn.execute(
-                "INSERT INTO entities (kind, id, payload, content_hash) VALUES (?, ?, ?, ?)",
-                (kind, entity_id, text, entity.content_hash()),
-            )
-        except sqlite3.IntegrityError as exc:
-            if not overwrite:
-                raise StoreError(
-                    f"{kind} {entity_id!r} already exists; entities are immutable by "
-                    "default. Pass overwrite=True if this is a state-machine advance."
-                ) from exc
-            self._conn.execute(
-                "UPDATE entities SET payload = ?, content_hash = ? WHERE kind = ? AND id = ?",
-                (text, entity.content_hash(), kind, entity_id),
-            )
-        self._conn.commit()
+        with self._lock:
+            try:
+                self._conn.execute(
+                    "INSERT INTO entities (kind, id, payload, content_hash) VALUES (?, ?, ?, ?)",
+                    (kind, entity_id, text, entity.content_hash()),
+                )
+            except sqlite3.IntegrityError as exc:
+                if not overwrite:
+                    raise StoreError(
+                        f"{kind} {entity_id!r} already exists; entities are immutable by "
+                        "default. Pass overwrite=True if this is a state-machine advance."
+                    ) from exc
+                self._conn.execute(
+                    "UPDATE entities SET payload = ?, content_hash = ? WHERE kind = ? AND id = ?",
+                    (text, entity.content_hash(), kind, entity_id),
+                )
+            self._conn.commit()
 
     def get(self, kind: str, entity_id: str) -> Optional[dict[str, Any]]:
-        row = self._conn.execute(
-            "SELECT payload FROM entities WHERE kind = ? AND id = ?", (kind, entity_id)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload FROM entities WHERE kind = ? AND id = ?", (kind, entity_id)
+            ).fetchone()
         import json
 
         return json.loads(row["payload"]) if row is not None else None
 
     def list_ids(self, kind: str) -> list[str]:
-        rows = self._conn.execute(
-            "SELECT id FROM entities WHERE kind = ? ORDER BY id", (kind,)
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM entities WHERE kind = ? ORDER BY id", (kind,)
+            ).fetchall()
         return [row["id"] for row in rows]
 
     def count(self, kind: str) -> int:
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM entities WHERE kind = ?", (kind,)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM entities WHERE kind = ?", (kind,)
+            ).fetchone()
         return int(row["n"])
 
     # ── blobs ────────────────────────────────────────────────────────
@@ -158,15 +167,16 @@ class SQLiteStore:
         from analysis.contracts.hashing import content_hash
 
         digest = content_hash({"bytes": payload.hex()})
-        existing = self._conn.execute(
-            "SELECT hash FROM blobs WHERE hash = ?", (digest,)
-        ).fetchone()
-        if existing is None:
-            self._conn.execute(
-                "INSERT INTO blobs (hash, bytes, stored_at) VALUES (?, ?, ?)",
-                (digest, sqlite3.Binary(payload), stored_at),
-            )
-            self._conn.commit()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT hash FROM blobs WHERE hash = ?", (digest,)
+            ).fetchone()
+            if existing is None:
+                self._conn.execute(
+                    "INSERT INTO blobs (hash, bytes, stored_at) VALUES (?, ?, ?)",
+                    (digest, sqlite3.Binary(payload), stored_at),
+                )
+                self._conn.commit()
         return f"blob:{digest}"
 
     def get_blob(self, ref: str) -> bytes:
@@ -176,7 +186,8 @@ class SQLiteStore:
                 f"payload_ref {ref!r} is not a blob reference; refs are 'blob:<sha256>'"
             )
         digest = ref[len("blob:") :]
-        row = self._conn.execute("SELECT bytes FROM blobs WHERE hash = ?", (digest,)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT bytes FROM blobs WHERE hash = ?", (digest,)).fetchone()
         if row is None:
             raise StoreError(f"blob {digest[:16]}… is missing from the store")
         return bytes(row["bytes"])
@@ -184,20 +195,22 @@ class SQLiteStore:
     # ── per-sample orchestration state ───────────────────────────────
 
     def set_sample_state(self, task_id: str, sample_id: str, state: str, *, reveal_done: bool) -> None:
-        self._conn.execute(
-            "INSERT INTO sample_states (task_id, sample_id, state, reveal_done) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(task_id, sample_id) DO UPDATE SET state = excluded.state, "
-            "reveal_done = excluded.reveal_done",
-            (task_id, sample_id, state, int(reveal_done)),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sample_states (task_id, sample_id, state, reveal_done) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(task_id, sample_id) DO UPDATE SET state = excluded.state, "
+                "reveal_done = excluded.reveal_done",
+                (task_id, sample_id, state, int(reveal_done)),
+            )
+            self._conn.commit()
 
     def sample_states(self, task_id: str) -> dict[str, dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT sample_id, state, reveal_done FROM sample_states WHERE task_id = ?",
-            (task_id,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT sample_id, state, reveal_done FROM sample_states WHERE task_id = ?",
+                (task_id,),
+            ).fetchall()
         return {
             row["sample_id"]: {"state": row["state"], "reveal_done": bool(row["reveal_done"])}
             for row in rows
@@ -206,22 +219,25 @@ class SQLiteStore:
     # ── meta ─────────────────────────────────────────────────────────
 
     def set_meta(self, key: str, value: str) -> None:
-        self._conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            self._conn.commit()
 
     def get_meta(self, key: str) -> Optional[str]:
-        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row["value"] if row is not None else None
 
     # ── lifecycle ────────────────────────────────────────────────────
 
     def close(self) -> None:
-        self._conn.commit()
-        self._conn.close()
+        with self._lock:
+            self._conn.commit()
+            self._conn.close()
 
     def __enter__(self) -> "SQLiteStore":
         return self
@@ -230,10 +246,11 @@ class SQLiteStore:
         self.close()
 
     def iter_rows(self, kind: str) -> Iterator[Mapping[str, Any]]:
-        for row in self._conn.execute(
-            "SELECT payload, content_hash FROM entities WHERE kind = ? ORDER BY id", (kind,)
-        ):
-            yield {"payload": row["payload"], "content_hash": row["content_hash"]}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload, content_hash FROM entities WHERE kind = ? ORDER BY id", (kind,)
+            ).fetchall()
+        yield from ({"payload": row["payload"], "content_hash": row["content_hash"]} for row in rows)
 
     def verify_entity_hashes(self) -> dict[str, object]:
         """Recompute every stored entity's content hash.
@@ -247,7 +264,11 @@ class SQLiteStore:
 
         checked = 0
         bad: list[str] = []
-        for row in self._conn.execute("SELECT kind, id, payload, content_hash FROM entities"):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kind, id, payload, content_hash FROM entities"
+            ).fetchall()
+        for row in rows:
             checked += 1
             payload = json.loads(row["payload"])
             if not verify_content_hash(payload, row["content_hash"]):
